@@ -5,6 +5,16 @@ image:
 imagePullSecrets:
   - name: ecr-pull
 
+# Use the in-cluster Service DNS for Auth; localhost points back to this Pod.
+# This Lab values list replaces the common env list, so retain NODE_ENV and PORT.
+env:
+  - name: NODE_ENV
+    value: production
+  - name: PORT
+    value: "3000"
+  - name: AUTH_SERVICE_URL
+    value: http://auth-service.trekvn-lab.svc.cluster.local
+
 # Small, supervised Lab; this is not a production scaling recommendation.
 autoscaling:
   enabled: true

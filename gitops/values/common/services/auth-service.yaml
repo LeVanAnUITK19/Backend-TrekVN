@@ -1,0 +1,3 @@
+# Shared Auth Service container settings. Secret values belong in environment-specific
+# Kubernetes Secrets and are referenced from the Lab values, never committed here.
+containerPort: 3001

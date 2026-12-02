@@ -1,0 +1,23 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: trekvn-lab-auth
+  namespace: argocd
+spec:
+  project: trekvn-lab
+  source:
+    repoURL: https://github.com/LeVanAnUITK19/Backend-TrekVN.git
+    targetRevision: test
+    path: gitops/charts/microservice
+    helm:
+      releaseName: auth-service
+      valueFiles:
+        - ../../values/common/services/auth-service.yaml
+        - ../../environments/lab/auth-service.values.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: trekvn-lab
+  # Keep the first Auth deployment manual, like the existing Gateway Application.
+  syncPolicy:
+    syncOptions:
+      - FailOnSharedResource=true
