@@ -1,37 +1,52 @@
 # TrekViet backend
 
-TrekViet provides APIs for hiking routes, check-ins and community features. This repository contains five Node.js services, including the gateway, and a Python agent service. The [admin portal](https://github.com/LeVanAnUITK19/web-admin-TrekVN) is maintained separately.
+The API platform behind TrekViet, a mobile application for discovering hiking destinations and tracking trips in Vietnam.
 
-## Implemented service architecture
+[Google Play](https://play.google.com/store/apps/details?id=com.trekviet.app) · [Web admin](https://web-admin-trek-vn.vercel.app) · [Admin source](https://github.com/LeVanAnUITK19/web-admin-TrekVN) · [Vietnamese README](README.vi.md)
 
-```mermaid
-flowchart TD
-    Client[Client applications] --> GW[API gateway]
-    GW --> Auth[Auth service]
-    GW --> Routes[Trekking service]
-    GW --> Checkin[Check-in service]
-    GW --> Community[Community service]
-```
-
-The agent service has its own Python workflows for preparing maps and places. Inspect `backend/services/api-gateway/src/routes/proxy.js` for gateway routing and `backend/docs/database/` for storage responsibilities. The diagram describes the code organization. The set of live production instances requires separate deployment evidence.
-
-## Delivery and observability
-
-The CI workflow selects jobs by changed service. Reusable workflows handle Node.js, Python and Render-related tasks. Service directories include Dockerfiles and tests. Prometheus and Grafana configuration lives under `backend/infrastructure/monitoring/`. The k6 workload is under `backend/performance/k6/`.
-
-For a local gateway check, enter `backend/services/api-gateway/`, install locked dependencies with `npm ci` and run `npm test`. See the service configuration and database notes before starting a complete environment.
-
-## Target AWS architecture
+## Service architecture
 
 ```mermaid
 flowchart TD
-    TF[Terraform configuration] --> Net[VPC and security groups]
-    Net --> Host[EC2 host]
-    TF --> Registry[ECR]
-    Host -. planned .-> Cluster[K3s]
-    GitOps[Argo CD scaffold] -. planned .-> Cluster
+    Client[Mobile and admin clients] --> Gateway[Express API gateway]
+    Gateway --> Auth[Authentication]
+    Gateway --> Trekking[Trekking catalog]
+    Gateway --> Checkin[Check-ins]
+    Gateway --> Community[Community]
+    Gateway --> Agent[Python agent]
 ```
 
-The Terraform modules describe networking, IAM, EC2 and ECR. The documented target uses a single EC2 host. K3s installation, Helm releases and Argo CD application deployment are future work. The repository provides no proof that these resources are operating on AWS.
+| Service | Responsibility |
+| --- | --- |
+| API gateway | Routes client requests, applies authentication rules and rate limits, and records HTTP metrics |
+| Auth | Authentication, user profiles and gamification |
+| Trekking | Places, routes, journeys and hiking catalog data |
+| Check-in | Check-ins, visits and related activity |
+| Community | Posts, comments and community administration |
+| Agent | FastAPI service for assistant requests, place enrichment and offline map preparation |
 
-[Original Vietnamese documentation](README.vi.md) · [Service inventory](backend/docs/services.md) · [Terraform](backend/infrastructure/terraform/README.md) · [GitOps status](gitops/README.md) · [Google Play](https://play.google.com/store/apps/details?id=com.trekviet.app)
+See the [gateway routes](backend/services/api-gateway/src/app.js), [service inventory](backend/docs/services.md) and [database notes](backend/docs/database/README.md) for routing and storage details. The diagram describes the services present in source control. Google Play and the admin URL are public product entry points. Confirm the host and release of each live service against the deployment dashboard.
+
+## Development and delivery
+
+Services have individual Dockerfiles. Start the service dependencies from their configuration examples and set gateway upstream URLs before testing cross-service requests. See the [agent development Compose file](backend/services/agent-service/docker-compose.dev.yml) for local agent development.
+
+```sh
+cd backend/services/api-gateway
+npm ci
+npm test
+```
+
+The [CI workflow](.github/workflows/ci.yml) selects checks by changed service. Reusable Node.js and Python workflows run tests, Trivy filesystem and image scans, and SonarQube analysis. Render deployment is guarded by a successful CI result, a push to `main` and service-change conditions.
+
+## Monitoring and performance
+
+The [monitoring stack](backend/infrastructure/monitoring/) includes Prometheus scrape configuration, Grafana and Alertmanager routing. Service metrics and alert delivery depend on configuration for the environment. The [k6 guide](backend/performance/k6/README.md) documents service and workload selection, authentication and export options. Supply an explicit local or authorized test origin.
+
+```sh
+k6 run -e BASE_URL=http://localhost:3000 -e SERVICE=gateway -e PROFILE=smoke backend/performance/k6/load.js
+```
+
+## AWS infrastructure and implementation status
+
+The [Terraform development environment](backend/infrastructure/terraform/README.md) defines VPC and subnet resources, routing, security groups, IAM and SSM access, ECR and one EC2 host. Optional bootstrap configuration provisions an S3 state backend. A single EC2 host is the current Terraform target. K3s installation and deployment of the services to that host are future steps. The [GitOps directory](gitops/README.md) is a scaffold for Argo CD and Helm. This repository contains no verified Multi-AZ implementation.
