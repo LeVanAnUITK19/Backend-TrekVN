@@ -87,6 +87,12 @@ Sơ đồ V1 bổ sung phần triển khai cloud cho kiến trúc microservices 
 
 > **Lưu ý luồng ingress:** mũi tên từ ALB trong ảnh có thể trông như đi thẳng tới API Gateway. Luồng V1 dự kiến là **ALB → Traefik Ingress → API Gateway → microservice**; Traefik là điểm nhận traffic từ ALB trong cluster.
 
+### Trạng thái triển khai Lab đã xác minh
+
+Tại lần kiểm tra ngày 06/12/2026, hai Argo CD Application `trekvn-lab-gateway` và `trekvn-lab-auth` đều **Synced / Healthy** trên nhánh `test`. API Gateway và Auth Service chạy `1/1` trên một node K3s; HPA nhận được CPU metrics. Auth Service kết nối MongoDB Atlas, Gateway gọi health endpoint của Auth nhận HTTP 200, và request xác thực với token giả trả HTTP 401 như mong đợi.
+
+Đây là lát triển khai Lab đã kiểm chứng, **không phải toàn bộ kiến trúc V1**. Lab hiện dùng một EC2/K3s node; các service còn lại, HA nhiều node, public ingress qua ALB, Route 53/WAF/CloudFront và bộ observability V1 chưa được xác nhận triển khai. Xem [chi tiết trạng thái và phạm vi Lab](docs/architecture/lab-deployment-status.md).
+
 ### Offline-First Flow
 
 ```
