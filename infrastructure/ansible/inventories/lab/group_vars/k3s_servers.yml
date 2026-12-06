@@ -1,0 +1,5 @@
+---
+lab_expected_account_id: "809198265709"
+# Match the version verified on the current Lab node; do not follow a moving channel.
+k3s_version: v1.37.2+k3s1
+k3s_node_name: trekvn-lab-k3s

@@ -1,0 +1,95 @@
+---
+- name: Test HPA with a bounded internal load Job
+  hosts: k3s_servers
+  gather_facts: false
+  become: true
+  become_user: root
+  vars:
+    lab_load_manifest_file: "{{ playbook_dir }}/../../../local/kubernetes/lab/api-gateway-load.yaml"
+    lab_load_manifest: "{{ lookup('ansible.builtin.file', lab_load_manifest_file) | from_yaml }}"
+    lab_hpa_before: "{{ lab_hpa_before_command.stdout | from_json }}"
+  pre_tasks:
+    - name: Check the target and controller AWS account
+      ansible.builtin.import_tasks: preflight-lab.yml
+
+    - name: Validate the load Job scope and hard limits
+      ansible.builtin.assert:
+        that:
+          - lab_load_manifest.kind == 'Job'
+          - lab_load_manifest.metadata.namespace == 'trekvn-lab'
+          - lab_load_manifest.metadata.generateName == 'api-gateway-load-'
+          - lab_load_manifest.spec.activeDeadlineSeconds == 210
+          - lab_load_manifest.spec.backoffLimit == 0
+          - lab_load_manifest.spec.template.metadata.labels.app == 'api-gateway-load'
+          - lab_load_manifest.spec.template.spec.containers[0].resources.limits.cpu == '250m'
+          - lab_load_manifest.spec.template.spec.containers[0].resources.limits.memory == '128Mi'
+          - lab_load_manifest.spec.template.spec.containers[0].env[0].value == 'http://api-gateway/health'
+          - lab_load_manifest.spec.template.spec.containers[0].image is match('^' ~ lab_expected_account_id ~ '[.]dkr[.]ecr[.]us-east-1[.]amazonaws[.]com/trekvn-lab/api-gateway@sha256:[0-9a-f]{64}$')
+
+    - name: Read the HPA baseline before generating load
+      ansible.builtin.command:
+        argv: [/usr/local/bin/k3s, kubectl, get, hpa, api-gateway, --namespace, trekvn-lab, --output=json]
+      register: lab_hpa_before_command
+      changed_when: false
+
+    - name: Require an active HPA at the one-pod baseline
+      ansible.builtin.assert:
+        that:
+          - lab_hpa_before.spec.minReplicas == 1
+          - lab_hpa_before.spec.maxReplicas == 2
+          - lab_hpa_before.spec.scaleTargetRef.name == 'api-gateway'
+          - lab_hpa_before.status.desiredReplicas == 1
+          - lab_hpa_before.status.currentReplicas == 1
+          - lab_hpa_before.status.conditions | selectattr('type', 'equalto', 'ScalingActive') | selectattr('status', 'equalto', 'True') | list | length == 1
+          - lab_hpa_before.status.conditions | selectattr('type', 'equalto', 'AbleToScale') | selectattr('status', 'equalto', 'True') | list | length == 1
+        fail_msg: Wait for an active HPA at one replica before starting this 1-to-2-to-1 test.
+
+    - name: Check that no earlier load Job is still running
+      ansible.builtin.command:
+        argv: [/usr/local/bin/k3s, kubectl, get, jobs, --namespace, trekvn-lab, --selector=app=api-gateway-load, --output=json]
+      register: lab_previous_load_jobs
+      changed_when: false
+
+    - name: Require previous load Jobs to be complete or failed
+      ansible.builtin.assert:
+        that:
+          - item.status.conditions | default([]) | selectattr('type', 'in', ['Complete', 'Failed']) | selectattr('status', 'equalto', 'True') | list | length > 0
+        fail_msg: A previous load Job is unfinished; inspect it before starting another test.
+      loop: "{{ (lab_previous_load_jobs.stdout | from_json)['items'] }}"
+      loop_control:
+        label: "{{ item.metadata.name }}"
+
+  tasks:
+    - name: Validate the temporary Job with the Kubernetes API
+      ansible.builtin.command:
+        argv: [/usr/local/bin/k3s, kubectl, create, --dry-run=server, -f, -]
+        stdin: "{{ lookup('ansible.builtin.file', lab_load_manifest_file) }}"
+      changed_when: false
+
+    - name: Start one bounded load Job with a generated name
+      ansible.builtin.command:
+        argv: [/usr/local/bin/k3s, kubectl, create, -f, -, --output=json]
+        stdin: "{{ lookup('ansible.builtin.file', lab_load_manifest_file) }}"
+      register: lab_load_job_created
+      changed_when: true
+
+    - name: Record the Job name before opening the observer session
+      ansible.builtin.debug:
+        msg:
+          - "Load Job: {{ (lab_load_job_created.stdout | from_json).metadata.name }}"
+          - "If the session fails, inspect this Job before starting a new test."
+
+    - name: Observe HPA scale up and down without changing replicas manually
+      ansible.builtin.script:
+        cmd: >-
+          {{ playbook_dir }}/../../../scripts/ops/observe-lab-hpa.py
+          --namespace trekvn-lab
+          --job {{ (lab_load_job_created.stdout | from_json).metadata.name }}
+          --timeout 420
+        executable: /usr/bin/python3
+      register: lab_hpa_observation
+      changed_when: false
+
+    - name: Report the HPA timeline and result
+      ansible.builtin.debug:
+        msg: "{{ lab_hpa_observation.stdout_lines }}"

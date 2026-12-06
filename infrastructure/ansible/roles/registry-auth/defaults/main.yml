@@ -1,0 +1,4 @@
+---
+lab_namespace: trekvn-lab
+lab_registry_secret_name: ecr-pull
+lab_ecr_registry: "{{ lab_expected_account_id }}.dkr.ecr.{{ ansible_aws_ssm_region }}.amazonaws.com"

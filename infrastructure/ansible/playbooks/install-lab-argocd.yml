@@ -1,0 +1,241 @@
+---
+- name: Bootstrap Argo CD for the single-node Lab using a pinned Helm chart
+  hosts: k3s_servers
+  gather_facts: false
+  become: true
+  become_user: root
+  vars_files:
+    - "{{ playbook_dir }}/../../../gitops/bootstrap/argocd-lab.lock.yml"
+  vars:
+    lab_argocd_repo_root: "{{ playbook_dir }}/../../.."
+    lab_argocd_cache: "{{ lab_argocd_repo_root }}/.audit/argocd-bootstrap"
+    lab_argocd_archive: "argo-cd-{{ lab_argocd_chart_version }}.tgz"
+    lab_argocd_remote_dir: /var/lib/trekvn-bootstrap/argocd
+    lab_argocd_values_file: "{{ lab_argocd_repo_root }}/gitops/bootstrap/argocd-lab.values.yaml"
+  pre_tasks:
+    - name: Check the target and controller AWS account
+      ansible.builtin.import_tasks: preflight-lab.yml
+
+    - name: Prepare and verify the chart on the Ubuntu-D controller
+      delegate_to: localhost
+      become: false
+      vars:
+        ansible_connection: local
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      block:
+        - name: Read the controller Helm version before copying its Linux binary
+          ansible.builtin.command:
+            argv: [/usr/local/bin/helm, version, --template, "{{ '{{ .Version }}' }}"]
+          register: lab_argocd_controller_helm
+          changed_when: false
+
+        - name: Require the Helm version used to validate this bootstrap
+          ansible.builtin.assert:
+            that:
+              - lab_argocd_controller_helm.stdout == lab_argocd_helm_version
+            fail_msg: Review the pinned bootstrap versions before using a different Helm binary.
+
+        - name: Create the ignored local chart cache
+          ansible.builtin.file:
+            path: "{{ lab_argocd_cache }}"
+            state: directory
+            mode: "0755"
+
+        - name: Download only the pinned chart version from the official chart repository
+          ansible.builtin.command:
+            argv:
+              - /usr/local/bin/helm
+              - pull
+              - argo-cd
+              - --repo
+              - "{{ lab_argocd_chart_repository }}"
+              - --version
+              - "{{ lab_argocd_chart_version }}"
+              - --destination
+              - "{{ lab_argocd_cache }}"
+            creates: "{{ lab_argocd_cache }}/{{ lab_argocd_archive }}"
+
+        - name: Calculate the cached chart SHA256
+          ansible.builtin.stat:
+            path: "{{ lab_argocd_cache }}/{{ lab_argocd_archive }}"
+            checksum_algorithm: sha256
+          register: lab_argocd_chart_stat
+
+        - name: Require the exact chart archive validated locally
+          ansible.builtin.assert:
+            that:
+              - lab_argocd_chart_stat.stat.checksum == lab_argocd_chart_sha256
+            fail_msg: Chart checksum mismatch. Inspect the downloaded archive; do not bypass verification.
+
+        - name: Lint the pinned chart with the Lab values
+          ansible.builtin.command:
+            argv:
+              - /usr/local/bin/helm
+              - lint
+              - "{{ lab_argocd_cache }}/{{ lab_argocd_archive }}"
+              - -f
+              - "{{ lab_argocd_values_file }}"
+              - --kube-version
+              - 1.37.2
+              - --strict
+          changed_when: false
+
+    - name: Wait for the Lab node to be Ready
+      ansible.builtin.command:
+        argv: [/usr/local/bin/k3s, kubectl, wait, --for=condition=Ready, "node/{{ k3s_node_name }}", --timeout=60s]
+      changed_when: false
+
+    - name: Read available memory, disk and remote architecture before installation
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -c
+          - >-
+            import json,os,platform;
+            mem=dict(line.split(':',1) for line in open('/proc/meminfo'));
+            fs=os.statvfs('/');
+            print(json.dumps({'available_mib':int(mem['MemAvailable'].split()[0])//1024,
+            'disk_available_mib':fs.f_bavail*fs.f_frsize//(1024*1024),
+            'architecture':platform.machine()}))
+      register: lab_argocd_capacity
+      changed_when: false
+
+    - name: Require headroom for this small Argo CD configuration
+      ansible.builtin.assert:
+        that:
+          - (lab_argocd_capacity.stdout | from_json).architecture == 'x86_64'
+          - (lab_argocd_capacity.stdout | from_json).available_mib >= 1536
+          - (lab_argocd_capacity.stdout | from_json).disk_available_mib >= 3072
+        fail_msg: This Lab bootstrap expects Linux amd64, at least 1536 MiB available RAM and 3 GiB free disk. Review usage before adding controllers.
+
+    - name: Inspect the remote Helm binary
+      ansible.builtin.stat:
+        path: /usr/local/bin/helm
+      register: lab_argocd_remote_helm
+
+    - name: Read the existing remote Helm version
+      ansible.builtin.command:
+        argv: [/usr/local/bin/helm, version, --template, "{{ '{{ .Version }}' }}"]
+      register: lab_argocd_existing_helm_version
+      changed_when: false
+      when: lab_argocd_remote_helm.stat.exists
+
+    - name: Stop before overwriting a different remote Helm version
+      ansible.builtin.assert:
+        that:
+          - not lab_argocd_remote_helm.stat.exists or lab_argocd_existing_helm_version.stdout == lab_argocd_helm_version
+        fail_msg: An existing remote Helm binary differs from the pinned version; review it before changing it.
+
+  tasks:
+    - name: Install the verified controller Helm binary on EC2 only if missing
+      ansible.builtin.copy:
+        src: /usr/local/bin/helm
+        dest: /usr/local/bin/helm
+        owner: root
+        group: root
+        mode: "0755"
+      when: not lab_argocd_remote_helm.stat.exists
+
+    - name: Create the platform bootstrap directory on EC2
+      ansible.builtin.file:
+        path: "{{ lab_argocd_remote_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Copy the pinned chart and non-secret values to EC2
+      ansible.builtin.copy:
+        src: "{{ item.src }}"
+        dest: "{{ lab_argocd_remote_dir }}/{{ item.name }}"
+        owner: root
+        group: root
+        mode: "0600"
+      loop:
+        - src: "{{ lab_argocd_cache }}/{{ lab_argocd_archive }}"
+          name: "{{ lab_argocd_archive }}"
+        - src: "{{ lab_argocd_values_file }}"
+          name: values.yaml
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Install the platform release and collect non-secret diagnostics on failure
+      block:
+        - name: Install or upgrade only the argocd platform release
+          ansible.builtin.command:
+            argv:
+              - /usr/local/bin/helm
+              - upgrade
+              - --install
+              - argocd
+              - "{{ lab_argocd_remote_dir }}/{{ lab_argocd_archive }}"
+              - --kubeconfig
+              - /etc/rancher/k3s/k3s.yaml
+              - --namespace
+              - argocd
+              - --create-namespace
+              - -f
+              - "{{ lab_argocd_remote_dir }}/values.yaml"
+              - --reset-values
+              - --history-max
+              - "3"
+              - --hide-notes
+              - --wait=watcher
+              - --wait-for-jobs
+              - --timeout
+              - 300s
+          register: lab_argocd_install
+          changed_when: true
+
+        - name: Read the Argo CD controller, deployments and services
+          ansible.builtin.command:
+            argv:
+              - /usr/local/bin/k3s
+              - kubectl
+              - get
+              - deployments,statefulsets,pods,services
+              - --namespace
+              - argocd
+              - --output=wide
+          register: lab_argocd_summary
+          changed_when: false
+
+        - name: Report the platform installation without reading credentials
+          ansible.builtin.debug:
+            msg:
+              - "Argo CD {{ lab_argocd_app_version }}, chart {{ lab_argocd_chart_version }}, release argocd in namespace argocd."
+              - "{{ lab_argocd_summary.stdout_lines }}"
+              - "Gateway ownership is unchanged. No Git repository, Application or automatic sync was configured."
+              - "The UI remains a ClusterIP HTTPS service. Login and SSM forwarding are separate learning steps."
+
+      rescue:
+        - name: Collect Argo CD pod and Job status without reading secrets
+          ansible.builtin.command:
+            argv:
+              - /usr/local/bin/k3s
+              - kubectl
+              - get
+              - pods,jobs
+              - --namespace
+              - argocd
+              - --output=wide
+          register: lab_argocd_failed_pods
+          changed_when: false
+          failed_when: false
+
+        - name: Collect Argo CD namespace events
+          ansible.builtin.command:
+            argv: [/usr/local/bin/k3s, kubectl, get, events, --namespace, argocd, --sort-by=.metadata.creationTimestamp]
+          register: lab_argocd_failed_events
+          changed_when: false
+          failed_when: false
+
+        - name: Show status and recent events
+          ansible.builtin.debug:
+            msg:
+              - "{{ lab_argocd_failed_pods.stdout_lines }}"
+              - "{{ lab_argocd_failed_events.stdout_lines[-15:] }}"
+
+        - name: Stop without automatically deleting a partially installed platform
+          ansible.builtin.fail:
+            msg: An Argo CD installation or post-install reporting task failed. Inspect the first error; Helm may already have completed. No automatic uninstall or cleanup was run.

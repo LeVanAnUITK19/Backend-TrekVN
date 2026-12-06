@@ -1,0 +1,42 @@
+---
+- name: Validate the supported Linux baseline target
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.distribution == 'Ubuntu'
+      - ansible_facts.distribution_version == '24.04'
+      - ansible_facts.service_mgr == 'systemd'
+    fail_msg: This baseline is intended for the Ubuntu 24.04 systemd EC2 Lab node.
+
+- name: Persist the Lab kernel security settings
+  ansible.builtin.template:
+    src: security-sysctl.conf.j2
+    dest: /etc/sysctl.d/90-trekvn-security.conf
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Apply each kernel setting only when its running value differs
+  ansible.posix.sysctl:
+    name: "{{ item.key }}"
+    value: "{{ item.value }}"
+    sysctl_file: /etc/sysctl.d/90-trekvn-security.conf
+    state: present
+    sysctl_set: true
+    reload: false
+    ignoreerrors: false
+  loop: "{{ os_hardening_sysctl_values | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}={{ item.value }}"
+
+- name: Verify the running kernel settings
+  ansible.builtin.command:
+    argv:
+      - /usr/sbin/sysctl
+      - -n
+      - "{{ item.key }}"
+  loop: "{{ os_hardening_sysctl_values | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  register: os_hardening_sysctl_check
+  changed_when: false
+  failed_when: os_hardening_sysctl_check.rc != 0 or os_hardening_sysctl_check.stdout | trim != item.value

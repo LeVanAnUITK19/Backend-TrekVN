@@ -1,0 +1,57 @@
+---
+# This recovery deliberately restarts the gateway; it is not an idempotency test.
+- name: Refresh the Lab ECR pull secret with the current controller credentials
+  ansible.builtin.import_playbook: prepare-lab-registry.yml
+
+- name: Restart the existing gateway after checking the node network
+  hosts: k3s_servers
+  gather_facts: false
+  become: true
+  become_user: root
+  tasks:
+    - name: Stop before a legacy restart if ownership has moved to Argo CD
+      ansible.builtin.import_tasks: assert-lab-gateway-unmanaged.yml
+
+    - name: Wait for the existing Lab node to be Ready
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - kubectl
+          - wait
+          - --for=condition=Ready
+          - "node/{{ k3s_node_name }}"
+          - --timeout=30s
+      register: lab_recovery_node_ready
+      changed_when: false
+      until: lab_recovery_node_ready.rc == 0
+      retries: 3
+      delay: 5
+
+    - name: Inspect the Flannel subnet file after the Lab node restart
+      ansible.builtin.stat:
+        path: /run/flannel/subnet.env
+      register: lab_recovery_flannel
+
+    - name: Stop if Flannel has not recreated its subnet file
+      ansible.builtin.assert:
+        that:
+          - lab_recovery_flannel.stat.exists
+        fail_msg: >-
+          Flannel subnet.env is still missing. Inspect sudo journalctl -u k3s
+          --no-pager -n 100 on EC2 before restarting the workload.
+          Do not create this file manually.
+
+    - name: Restart only the gateway Deployment to retry pulling with the refreshed secret
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - kubectl
+          - rollout
+          - restart
+          - deployment/api-gateway
+          - --namespace
+          - trekvn-lab
+      changed_when: true
+
+- name: Verify the gateway rollout, Service HTTP response and HPA metrics
+  ansible.builtin.import_playbook: deploy-lab-gateway.yml

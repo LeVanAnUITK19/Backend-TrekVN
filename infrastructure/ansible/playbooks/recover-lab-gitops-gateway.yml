@@ -1,0 +1,8 @@
+---
+# Registry credentials remain outside the gateway chart/Application.
+- name: Refresh the Lab ECR pull secret with current controller credentials
+  ansible.builtin.import_playbook: prepare-lab-registry.yml
+
+# kubelet retries using the fresh Secret; leave gateway desired state to Argo CD.
+- name: Wait for the existing gateway and verify HTTP and HPA
+  ansible.builtin.import_playbook: verify-lab-gateway.yml

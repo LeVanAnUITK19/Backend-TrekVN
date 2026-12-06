@@ -1,0 +1,32 @@
+---
+# Import before any legacy apply/restart; inspect all three gateway resources.
+- name: Read gateway ownership metadata without reading Secrets
+  ansible.builtin.command:
+    argv:
+      - /usr/local/bin/k3s
+      - kubectl
+      - get
+      - deployment/api-gateway
+      - service/api-gateway
+      - hpa/api-gateway
+      - --namespace=trekvn-lab
+      - --ignore-not-found
+      - --output=json
+  register: lab_gateway_ownership
+  changed_when: false
+
+- name: Stop legacy writes when a gateway resource has an ownership marker
+  ansible.builtin.assert:
+    that:
+      - (item.metadata.annotations | default({})).get('argocd.argoproj.io/tracking-id', '') == ''
+      - (item.metadata.labels | default({})).get('argocd.argoproj.io/instance', '') == ''
+      - (item.metadata.labels | default({})).get('app.kubernetes.io/instance', '') == ''
+    fail_msg: >-
+      {{ item.kind }}/{{ item.metadata.name }} carries an Argo CD or Helm
+      ownership marker. Do not apply the legacy manifest or restart it here.
+      Change the chart/values in Git. After a Lab restart, run
+      playbooks/recover-lab-gitops-gateway.yml to refresh ECR access and wait
+      for the existing workload. Do not remove ownership metadata to bypass this check.
+  loop: "{{ (lab_gateway_ownership.stdout | from_json).get('items', []) }}"
+  loop_control:
+    label: "{{ item.kind }}/{{ item.metadata.name }}"

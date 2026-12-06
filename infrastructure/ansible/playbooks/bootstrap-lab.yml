@@ -1,0 +1,19 @@
+---
+- name: Bootstrap a single Ubuntu K3s server in the Lab
+  hosts: k3s_servers
+  gather_facts: false
+  become: true
+  become_user: root
+  pre_tasks:
+    - name: Check the target and controller AWS account
+      ansible.builtin.import_tasks: preflight-lab.yml
+
+    - name: Gather OS and service manager facts
+      ansible.builtin.setup:
+        gather_subset:
+          - min
+          - service_mgr
+
+  roles:
+    - role: os-hardening
+    - role: k3s-server

@@ -141,10 +141,20 @@ jobs:
             echo "::error::No Ansible playbooks were found."
             exit 1
           fi
+          checked=0
           for playbook in "${playbooks[@]}"; do
+            if ! grep -qE '^  hosts:' "$playbook"; then
+              echo "Skipping included task file $playbook"
+              continue
+            fi
             echo "Syntax-checking $playbook"
             ansible-playbook -i 'localhost,' --syntax-check "$playbook"
+            checked=$((checked + 1))
           done
+          if [[ "$checked" -eq 0 ]]; then
+            echo "::error::No Ansible playbooks containing a hosts declaration were found."
+            exit 1
+          fi
 
   helm:
     name: Helm lint and render
