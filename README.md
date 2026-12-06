@@ -68,6 +68,25 @@ TrekViệt Backend theo mô hình **Microservices**, mỗi service độc lập,
                     └──────────────┘
 ```
 
+### Kiến trúc Cloud / DevOps mục tiêu — V1
+
+<p align="center">
+  <img src="docs/architecture/images/trekviet-cloud-native-devsecops-v1.png" alt="Kiến trúc mục tiêu TrekViệt Cloud-Native DevSecOps V1 trên AWS" width="100%" />
+</p>
+
+Sơ đồ V1 bổ sung phần triển khai cloud cho kiến trúc microservices ở trên:
+
+- **CI/CD và GitOps:** GitHub Actions kiểm tra PR, build và scan image; image bất biến được đẩy lên ECR. GitOps repo lưu Helm values theo môi trường, Argo CD đối chiếu trạng thái mong muốn trong Git với K3s. Cùng một image digest được promote giữa các môi trường.
+- **Infrastructure as Code:** Terraform quản lý tài nguyên AWS và remote state trên S3; Ansible cùng cloud-init harden máy và bootstrap K3s; Helm đóng gói cấu hình workload. AWS Budgets và resource tags hỗ trợ theo dõi chi phí.
+- **Luồng API:** Route 53 trỏ tới AWS WAF/ACM và ALB; ALB chuyển request vào Traefik Ingress trên K3s, rồi tới API Gateway và service đích. Node K3s nằm trong private subnets, không có public IP.
+- **Luồng media:** CloudFront phân phối nội dung từ S3 private qua HTTPS và Origin Access Control (OAC). Upload đi trực tiếp tới S3 bằng presigned URL.
+- **Dữ liệu và egress:** Ứng dụng dùng các dịch vụ quản lý như S3, DynamoDB, Secrets Manager/KMS và SQS/SNS; MongoDB Atlas và API ngoài đi qua NAT khi cần. VPC endpoints giảm đường đi qua Internet cho các dịch vụ AWS được hỗ trợ.
+- **Vận hành:** Prometheus, Grafana, Loki/Alloy, OpenTelemetry/Tempo và Alertmanager theo dõi workload; CloudWatch/CloudTrail ghi nhận metric và sự kiện AWS.
+
+> **Phân biệt mục tiêu với lab hiện tại:** sơ đồ đặt mục tiêu ở `ap-southeast-1`; lab học tập hiện được cấu hình ở `us-east-1` và chạy ở quy mô nhỏ. Sơ đồ không có nghĩa mọi thành phần — ví dụ Route 53, WAF, CloudFront, nhiều AZ, ba K3s server hay worker Auto Scaling Group — đã được tạo trong lab. Chỉ xác nhận một thành phần đã triển khai khi kiểm tra được cấu hình Terraform và tài nguyên thực tế.
+
+> **Lưu ý luồng ingress:** mũi tên từ ALB trong ảnh có thể trông như đi thẳng tới API Gateway. Luồng V1 dự kiến là **ALB → Traefik Ingress → API Gateway → microservice**; Traefik là điểm nhận traffic từ ALB trong cluster.
+
 ### Offline-First Flow
 
 ```
