@@ -1,0 +1,190 @@
+name: Infrastructure CI
+
+on:
+  push:
+    branches: [main, develop, test]
+    paths:
+      - '.github/workflows/ci-infra.yml'
+      - 'infrastructure/**'
+      - 'backend/infrastructure/**'
+      - 'gitops/**'
+  pull_request:
+    branches: [main, develop, test]
+    paths:
+      - '.github/workflows/ci-infra.yml'
+      - 'infrastructure/**'
+      - 'backend/infrastructure/**'
+      - 'gitops/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: infrastructure-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  locate:
+    name: Locate infrastructure sources
+    runs-on: ubuntu-24.04
+    outputs:
+      terraform_root: ${{ steps.roots.outputs.terraform_root }}
+      ansible_root: ${{ steps.roots.outputs.ansible_root }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Find current and legacy source paths
+        id: roots
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ -d infrastructure/terraform ]]; then
+            terraform_root="infrastructure/terraform"
+          elif [[ -d backend/infrastructure/terraform ]]; then
+            terraform_root="backend/infrastructure/terraform"
+          else
+            echo "::error::Terraform source directory was not found."
+            exit 1
+          fi
+
+          ansible_root=""
+          if [[ -d infrastructure/ansible ]]; then
+            ansible_root="infrastructure/ansible"
+          elif [[ -d backend/infrastructure/ansible ]]; then
+            ansible_root="backend/infrastructure/ansible"
+          fi
+
+          {
+            echo "terraform_root=$terraform_root"
+            echo "ansible_root=$ansible_root"
+          } >> "$GITHUB_OUTPUT"
+
+          if [[ -z "$ansible_root" ]]; then
+            echo "Ansible checks are skipped for this revision because no Ansible source directory is committed yet." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  terraform:
+    name: Terraform format and validate
+    needs: locate
+    runs-on: ubuntu-24.04
+    env:
+      TF_IN_AUTOMATION: "true"
+      TERRAFORM_ROOT: ${{ needs.locate.outputs.terraform_root }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install Terraform
+        uses: hashicorp/setup-terraform@v4.0.1
+        with:
+          terraform_version: "1.17.2"
+          terraform_wrapper: false
+
+      - name: Check Terraform formatting
+        run: terraform fmt -check -recursive "$TERRAFORM_ROOT"
+
+      - name: Initialize and validate root configurations without a backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          configs=("$TERRAFORM_ROOT/bootstrap-state" "$TERRAFORM_ROOT"/environments/*)
+          validated=0
+          for config in "${configs[@]}"; do
+            [[ -f "$config/main.tf" ]] || continue
+            echo "Validating $config"
+            terraform -chdir="$config" init -backend=false -input=false -no-color
+            terraform -chdir="$config" validate -no-color
+            validated=$((validated + 1))
+          done
+
+          if [[ "$validated" -eq 0 ]]; then
+            echo "::error::No Terraform root configurations with main.tf were found."
+            exit 1
+          fi
+
+  ansible:
+    name: Ansible syntax check
+    needs: locate
+    if: ${{ needs.locate.outputs.ansible_root != '' }}
+    runs-on: ubuntu-24.04
+    env:
+      ANSIBLE_ROOT: ${{ needs.locate.outputs.ansible_root }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Create isolated Ansible environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/ansible-venv"
+          "$RUNNER_TEMP/ansible-venv/bin/python" -m pip install --disable-pip-version-check ansible-core==2.21.6
+          echo "$RUNNER_TEMP/ansible-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Install pinned Ansible collections
+        working-directory: ${{ needs.locate.outputs.ansible_root }}
+        run: ansible-galaxy collection install -r collections/requirements.yml
+
+      - name: Syntax-check all playbooks without connecting to AWS or EC2
+        working-directory: ${{ needs.locate.outputs.ansible_root }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          playbooks=(playbooks/*.yml)
+          if [[ "${#playbooks[@]}" -eq 0 ]]; then
+            echo "::error::No Ansible playbooks were found."
+            exit 1
+          fi
+          for playbook in "${playbooks[@]}"; do
+            echo "Syntax-checking $playbook"
+            ansible-playbook -i 'localhost,' --syntax-check "$playbook"
+          done
+
+  helm:
+    name: Helm lint and render
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install Helm
+        shell: bash
+        env:
+          HELM_VERSION: v4.3.2
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          curl --fail --silent --show-error --location \
+            "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" \
+            --output "$archive"
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/linux-amd64" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/linux-amd64:$PATH"
+          helm version --short
+
+      - name: Lint and render each Lab application chart
+        shell: bash
+        run: |
+          set -euo pipefail
+          chart="gitops/charts/microservice"
+
+          for service in api-gateway auth-service; do
+            helm lint "$chart" \
+              -f "gitops/values/common/services/${service}.yaml" \
+              -f "gitops/environments/lab/${service}.values.yaml" \
+              --kube-version 1.37.2 \
+              --strict
+
+            helm template "$service" "$chart" \
+              --namespace trekvn-lab \
+              --kube-version 1.37.2 \
+              -f "gitops/values/common/services/${service}.yaml" \
+              -f "gitops/environments/lab/${service}.values.yaml" \
+              > "$RUNNER_TEMP/${service}.rendered.yaml"
+          done
