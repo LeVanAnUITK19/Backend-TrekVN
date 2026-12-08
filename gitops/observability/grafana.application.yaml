@@ -33,13 +33,24 @@ spec:
           accessModes:
             - ReadWriteOnce
           size: 1Gi
+        progressDeadlineSeconds: 1200
+        startupProbe:
+          httpGet:
+            path: /healthz
+            port: grafana
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 90
         resources:
           requests:
-            cpu: 50m
-            memory: 128Mi
-          limits:
-            cpu: 250m
+            cpu: 100m
             memory: 256Mi
+          limits:
+            cpu: 1
+            memory: 512Mi
+        grafana.ini:
+          unified_storage:
+            migration_parquet_buffer: true
         datasources:
           datasources.yaml:
             apiVersion: 1
