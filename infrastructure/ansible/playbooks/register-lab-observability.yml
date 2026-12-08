@@ -34,6 +34,7 @@
           - lab_observability_prometheus.spec.source.repoURL == 'https://prometheus-community.github.io/helm-charts'
           - lab_observability_prometheus.spec.source.chart == 'prometheus'
           - lab_observability_prometheus.spec.source.targetRevision == '31.0.2'
+          - lab_observability_prometheus.spec.source.helm.releaseName == 'trekvn-lab-prometheus'
           - lab_observability_prometheus.spec.destination.server == 'https://kubernetes.default.svc'
           - lab_observability_prometheus.spec.destination.namespace == 'trekvn-lab'
           - lab_observability_prometheus.spec.source.helm.valuesObject.server.resources.limits.memory == '512Mi'
@@ -45,6 +46,7 @@
           - lab_observability_grafana.spec.source.repoURL == 'https://grafana-community.github.io/helm-charts'
           - lab_observability_grafana.spec.source.chart == 'grafana'
           - lab_observability_grafana.spec.source.targetRevision == '14.7.1'
+          - lab_observability_grafana.spec.source.helm.releaseName == 'trekvn-lab-grafana'
           - lab_observability_grafana.spec.destination.server == 'https://kubernetes.default.svc'
           - lab_observability_grafana.spec.destination.namespace == 'trekvn-lab'
           - lab_observability_grafana.spec.source.helm.valuesObject.rbac.namespaced | bool
@@ -122,11 +124,16 @@
       register: lab_observability_existing_apps_result
       changed_when: false
 
-    - name: Stop if an existing Application differs or is syncing
+    - name: Stop if an existing Application identity differs or is syncing
       ansible.builtin.assert:
         that:
           - (item.stdout | from_json).spec.project == (lab_observability_prometheus.spec.project if item.item.register_name == 'prometheus' else lab_observability_grafana.spec.project)
-          - (item.stdout | from_json).spec.source == (lab_observability_prometheus.spec.source if item.item.register_name == 'prometheus' else lab_observability_grafana.spec.source)
+          - ((item.stdout | from_json).spec.source.keys() | sort) == ((lab_observability_prometheus.spec.source.keys() | sort) if item.item.register_name == 'prometheus' else (lab_observability_grafana.spec.source.keys() | sort))
+          - (item.stdout | from_json).spec.source.repoURL == (lab_observability_prometheus.spec.source.repoURL if item.item.register_name == 'prometheus' else lab_observability_grafana.spec.source.repoURL)
+          - (item.stdout | from_json).spec.source.chart == (lab_observability_prometheus.spec.source.chart if item.item.register_name == 'prometheus' else lab_observability_grafana.spec.source.chart)
+          - (item.stdout | from_json).spec.source.targetRevision == (lab_observability_prometheus.spec.source.targetRevision if item.item.register_name == 'prometheus' else lab_observability_grafana.spec.source.targetRevision)
+          - ((item.stdout | from_json).spec.source.helm.keys() | sort) == ((lab_observability_prometheus.spec.source.helm.keys() | sort) if item.item.register_name == 'prometheus' else (lab_observability_grafana.spec.source.helm.keys() | sort))
+          - (item.stdout | from_json).spec.source.helm.releaseName == (lab_observability_prometheus.spec.source.helm.releaseName if item.item.register_name == 'prometheus' else lab_observability_grafana.spec.source.helm.releaseName)
           - (item.stdout | from_json).spec.destination == (lab_observability_prometheus.spec.destination if item.item.register_name == 'prometheus' else lab_observability_grafana.spec.destination)
           - "'automated' not in (item.stdout | from_json).spec.get('syncPolicy', {})"
           - "'operation' not in (item.stdout | from_json)"
