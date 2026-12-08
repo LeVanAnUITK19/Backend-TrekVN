@@ -20,6 +20,10 @@ metrics. It is separate from this in-cluster K3s stack.
   one day of metrics in a 2 GiB PVC using K3s `local-path` storage.
 - `grafana.application.yaml` pins the Grafana Community chart. It uses a
   pre-created `grafana-admin` Secret, a ClusterIP Service and a 1 GiB PVC.
+- The Grafana Helm values provision a read-only `TrekVN Lab Observability`
+  dashboard with service availability, request rate, p95 latency, in-flight
+  requests, node CPU and node memory panels. Dashboard changes follow the same
+  Argo CD review and manual-sync flow as the Grafana release.
 - Both Applications use manual sync. Registering them does not install or sync
   workloads.
 
@@ -94,6 +98,10 @@ Expected initial targets include Prometheus, K3s API/node/service discovery,
 node-exporter, kube-state-metrics, `api-gateway` and `auth-service`. If an app
 target is down, check its `/metrics` endpoint from inside the namespace and
 inspect the Prometheus target page before changing scrape configuration.
+The HTTP rate and latency panels need request traffic; an empty graph during a
+quiet period does not by itself mean scraping is broken. The availability
+panel should show both services as `UP` when the `trekvn-lab-services` targets
+are healthy.
 
 The PVCs use node-local storage. They survive pod replacement but are not a
 backup and can be lost if Terraform destroys the EC2 root volume. This remains
