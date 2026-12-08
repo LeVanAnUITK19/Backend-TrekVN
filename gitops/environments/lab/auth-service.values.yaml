@@ -28,6 +28,11 @@ env:
       secretKeyRef:
         name: auth-runtime
         key: JWT_RESET_SECRET
+  - name: METRICS_TOKEN
+    valueFrom:
+      secretKeyRef:
+        name: metrics-scrape-auth
+        key: token
 
 # Auth currently exposes /health, not /ready.
 probes:

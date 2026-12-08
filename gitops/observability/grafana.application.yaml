@@ -1,0 +1,58 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: trekvn-lab-grafana
+  namespace: argocd
+spec:
+  project: trekvn-observability
+  source:
+    repoURL: https://grafana-community.github.io/helm-charts
+    chart: grafana
+    targetRevision: 14.7.1
+    helm:
+      releaseName: trekvn-lab-grafana
+      valuesObject:
+        rbac:
+          namespaced: true
+          namespaces:
+            - trekvn-lab
+        testFramework:
+          enabled: false
+        admin:
+          existingSecret: grafana-admin
+          userKey: admin-user
+          passwordKey: admin-password
+        service:
+          type: ClusterIP
+        ingress:
+          enabled: false
+        persistence:
+          type: pvc
+          enabled: true
+          storageClassName: local-path
+          accessModes:
+            - ReadWriteOnce
+          size: 1Gi
+        resources:
+          requests:
+            cpu: 50m
+            memory: 128Mi
+          limits:
+            cpu: 250m
+            memory: 256Mi
+        datasources:
+          datasources.yaml:
+            apiVersion: 1
+            datasources:
+              - name: Prometheus
+                type: prometheus
+                access: proxy
+                url: http://trekvn-lab-prometheus-server.trekvn-lab.svc.cluster.local
+                isDefault: true
+                editable: false
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: trekvn-lab
+  syncPolicy:
+    syncOptions:
+      - FailOnSharedResource=true

@@ -14,6 +14,11 @@ env:
     value: "3000"
   - name: AUTH_SERVICE_URL
     value: http://auth-service.trekvn-lab.svc.cluster.local
+  - name: METRICS_TOKEN
+    valueFrom:
+      secretKeyRef:
+        name: metrics-scrape-auth
+        key: token
 
 # Small, supervised Lab; this is not a production scaling recommendation.
 autoscaling:

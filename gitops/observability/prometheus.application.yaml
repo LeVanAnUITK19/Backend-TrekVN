@@ -1,0 +1,85 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: trekvn-lab-prometheus
+  namespace: argocd
+spec:
+  project: trekvn-observability
+  source:
+    repoURL: https://prometheus-community.github.io/helm-charts
+    chart: prometheus
+    targetRevision: 31.0.2
+    helm:
+      releaseName: trekvn-lab-prometheus
+      valuesObject:
+        alertmanager:
+          enabled: false
+        prometheus-pushgateway:
+          enabled: false
+        configmapReload:
+          prometheus:
+            resources:
+              requests:
+                cpu: 5m
+                memory: 16Mi
+              limits:
+                cpu: 50m
+                memory: 64Mi
+        kube-state-metrics:
+          enabled: true
+          resources:
+            requests:
+              cpu: 20m
+              memory: 48Mi
+            limits:
+              cpu: 100m
+              memory: 128Mi
+        prometheus-node-exporter:
+          enabled: true
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+        server:
+          global:
+            scrape_interval: 30s
+            scrape_timeout: 10s
+            evaluation_interval: 30s
+          retention: 24h
+          retentionSize: 1GB
+          persistentVolume:
+            enabled: true
+            size: 2Gi
+            storageClass: local-path
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          extraSecretMounts:
+            - name: metrics-scrape-auth
+              mountPath: /etc/prometheus/secrets
+              subPath: ""
+              secretName: metrics-scrape-auth
+              readOnly: true
+        extraScrapeConfigs: |-
+          - job_name: trekvn-lab-services
+            metrics_path: /metrics
+            authorization:
+              type: Bearer
+              credentials_file: /etc/prometheus/secrets/token
+            static_configs:
+              - targets:
+                  - api-gateway.trekvn-lab.svc.cluster.local:80
+                  - auth-service.trekvn-lab.svc.cluster.local:80
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: trekvn-lab
+  syncPolicy:
+    syncOptions:
+      - FailOnSharedResource=true
