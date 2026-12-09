@@ -1,0 +1,105 @@
+---
+- name: Validate rendered Helm resources against the Lab API without persisting them
+  hosts: k3s_servers
+  gather_facts: false
+  become: true
+  become_user: root
+  vars:
+    lab_helm_repo_root: "{{ playbook_dir }}/../../.."
+    lab_helm_objects: "{{ lab_helm_render.stdout | from_yaml_all | list }}"
+    lab_helm_deployment: "{{ lab_helm_objects | selectattr('kind', 'equalto', 'Deployment') | first }}"
+    lab_helm_hpa: "{{ lab_helm_objects | selectattr('kind', 'equalto', 'HorizontalPodAutoscaler') | first }}"
+  pre_tasks:
+    - name: Check the target and controller AWS account
+      ansible.builtin.import_tasks: preflight-lab.yml
+
+  tasks:
+    - name: Render the baseline chart on Ubuntu-D with explicit values files
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/helm
+          - template
+          - api-gateway
+          - "{{ lab_helm_repo_root }}/gitops/charts/microservice"
+          - --namespace
+          - trekvn-lab
+          - --kube-version
+          - 1.37.2
+          - -f
+          - "{{ lab_helm_repo_root }}/gitops/values/common/services/api-gateway.yaml"
+          - -f
+          - "{{ lab_helm_repo_root }}/gitops/environments/lab/api-gateway.values.yaml"
+      delegate_to: localhost
+      become: false
+      vars:
+        ansible_connection: local
+        ansible_python_interpreter: "{{ ansible_playbook_python }}"
+      register: lab_helm_render
+      changed_when: false
+
+    - name: Require the three expected baseline resources before contacting Kubernetes
+      ansible.builtin.assert:
+        that:
+          - lab_helm_objects | length == 3
+          - lab_helm_objects | map(attribute='kind') | sort == ['Deployment', 'HorizontalPodAutoscaler', 'Service']
+        fail_msg: Render only the Lab gateway Deployment, Service and HPA for this exercise.
+
+    - name: Verify resource names and namespaces
+      ansible.builtin.assert:
+        quiet: true
+        that:
+          - item.metadata.name == 'api-gateway'
+          - item.metadata.namespace == 'trekvn-lab'
+      loop: "{{ lab_helm_objects }}"
+      loop_control:
+        label: "{{ item.kind }}"
+
+    - name: Keep the validated artifact and the original one-to-two-pod baseline
+      ansible.builtin.assert:
+        that:
+          - "'replicas' not in lab_helm_deployment.spec"
+          - lab_helm_hpa.spec.minReplicas == 1
+          - lab_helm_hpa.spec.maxReplicas == 2
+          - lab_helm_hpa.spec.scaleTargetRef.name == 'api-gateway'
+          - lab_helm_deployment.spec.template.spec.containers[0].image is match('^' ~ lab_expected_account_id ~ '[.]dkr[.]ecr[.]us-east-1[.]amazonaws[.]com/trekvn-lab/api-gateway@sha256:[0-9a-f]{64}$')
+        fail_msg: Use the baseline Lab files without the maxReplicas=3 demonstration override.
+
+    - name: Submit the rendered YAML to the K3s API with server dry-run only
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - kubectl
+          - apply
+          - --dry-run=server
+          - --validate=strict
+          - --request-timeout=30s
+          - -f
+          # Quote the stdin marker: an unquoted '- -' is a nested YAML list.
+          - "-"
+        stdin: "{{ lab_helm_render.stdout }}"
+      register: lab_helm_dry_run
+      changed_when: false
+
+    - name: Read the current workload status without modifying it
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - kubectl
+          - get
+          - deployment,service,hpa,pods
+          - --namespace
+          - trekvn-lab
+          - --selector=app=api-gateway
+          - --output=wide
+          - --request-timeout=30s
+      register: lab_helm_live_summary
+      changed_when: false
+
+    - name: Report API validation separately from the live workload status
+      ansible.builtin.debug:
+        msg:
+          - "API server accepted the rendered resources in dry-run mode; no Kubernetes resource changes were persisted."
+          - "{{ lab_helm_dry_run.stdout_lines }}"
+          - "Current workload status (read only):"
+          - "{{ lab_helm_live_summary.stdout_lines }}"
+          - "This does not verify image pulling, application health or Helm release ownership."

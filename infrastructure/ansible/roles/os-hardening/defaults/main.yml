@@ -1,0 +1,6 @@
+---
+# A small Lab baseline, not a full CIS profile.
+os_hardening_sysctl_values:
+  kernel.kptr_restrict: "2"
+  kernel.dmesg_restrict: "1"
+  fs.suid_dumpable: "0"

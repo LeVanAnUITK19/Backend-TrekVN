@@ -1,0 +1,4 @@
+# Managed by Ansible: TrekVN Lab security baseline.
+{% for setting in os_hardening_sysctl_values | dict2items | sort(attribute='key') %}
+{{ setting.key }} = {{ setting.value }}
+{% endfor %}

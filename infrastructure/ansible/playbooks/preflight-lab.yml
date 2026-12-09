@@ -1,0 +1,39 @@
+---
+# Shared controller-side checks: run before any SSM/S3 connection or remote facts.
+- name: Validate target variables before connecting
+  ansible.builtin.assert:
+    that:
+      - ansible_host is match('^i-([0-9a-f]{8}|[0-9a-f]{17})$')
+      - ansible_aws_ssm_bucket_name is match('^trekvn-ansible-lab-[a-z0-9-]+[a-z0-9]$')
+      - lab_expected_account_id is match('^[0-9]{12}$')
+    fail_msg: Check the Lab inventory and export TREKVN_LAB_INSTANCE_ID and TREKVN_ANSIBLE_BUCKET in this WSL terminal.
+
+- name: Read the AWS identity on the WSL controller
+  ansible.builtin.command:
+    argv:
+      - aws
+      - sts
+      - get-caller-identity
+      - --region
+      - "{{ ansible_aws_ssm_region }}"
+      - --output
+      - json
+      - --no-cli-pager
+  delegate_to: localhost
+  become: false
+  vars:
+    ansible_connection: local
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  register: lab_controller_identity
+  changed_when: false
+  check_mode: false
+
+- name: Stop if the credentials belong to another AWS account
+  ansible.builtin.assert:
+    that:
+      - (lab_controller_identity.stdout | from_json).Account == lab_expected_account_id
+    fail_msg: >-
+      Wrong AWS account: expected {{ lab_expected_account_id }},
+      got {{ (lab_controller_identity.stdout | from_json).Account }}.
+      Load all three current Learner Lab credentials in this WSL terminal.
+      No SSM connection or remote configuration has been attempted.

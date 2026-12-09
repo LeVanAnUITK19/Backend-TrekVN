@@ -1,0 +1,193 @@
+---
+- name: Deploy the first Lab workload and verify its internal HTTP endpoint
+  hosts: k3s_servers
+  gather_facts: false
+  become: true
+  become_user: root
+  vars:
+    lab_gateway_manifest_file: "{{ playbook_dir }}/../../../local/kubernetes/lab/api-gateway.yaml"
+    lab_gateway_objects: "{{ lookup('ansible.builtin.file', lab_gateway_manifest_file) | from_yaml_all | list }}"
+    lab_gateway_deployment: "{{ lab_gateway_objects[0] }}"
+    lab_gateway_namespace: "{{ lab_gateway_deployment.metadata.namespace }}"
+    lab_gateway_name: "{{ lab_gateway_deployment.metadata.name }}"
+  pre_tasks:
+    - name: Check the target and controller AWS account
+      ansible.builtin.import_tasks: preflight-lab.yml
+
+    - name: Validate that this manifest targets the expected Lab workload
+      ansible.builtin.assert:
+        that:
+          - lab_gateway_objects | length == 3
+          - lab_gateway_deployment.kind == 'Deployment'
+          - lab_gateway_namespace == 'trekvn-lab'
+          - lab_gateway_name == 'api-gateway'
+          - lab_gateway_objects[1].kind == 'Service'
+          - lab_gateway_objects[1].metadata.namespace == lab_gateway_namespace
+          - lab_gateway_objects[1].metadata.name == lab_gateway_name
+          - "'replicas' not in lab_gateway_deployment.spec"
+          - lab_gateway_objects[2].kind == 'HorizontalPodAutoscaler'
+          - lab_gateway_objects[2].apiVersion == 'autoscaling/v2'
+          - lab_gateway_objects[2].metadata.namespace == lab_gateway_namespace
+          - lab_gateway_objects[2].metadata.name == lab_gateway_name
+          - lab_gateway_objects[2].spec.scaleTargetRef.kind == 'Deployment'
+          - lab_gateway_objects[2].spec.scaleTargetRef.name == lab_gateway_name
+          - lab_gateway_objects[2].spec.minReplicas == 1
+          - lab_gateway_objects[2].spec.maxReplicas == 2
+          - lab_gateway_deployment.spec.template.spec.containers[0].image is match('^' ~ lab_expected_account_id ~ '[.]dkr[.]ecr[.]us-east-1[.]amazonaws[.]com/trekvn-lab/api-gateway@sha256:[0-9a-f]{64}$')
+        fail_msg: Review the Lab manifest before deploying; use the expected namespace, service and digest-pinned ECR image.
+
+    - name: Keep the legacy manifest away from resources managed by Argo CD
+      ansible.builtin.import_tasks: assert-lab-gateway-unmanaged.yml
+
+    - name: Check the required pull secret without reading its credential data
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - kubectl
+          - get
+          - secret
+          - ecr-pull
+          - --namespace
+          - "{{ lab_gateway_namespace }}"
+          - --output
+          - jsonpath={.type}
+      register: lab_gateway_pull_secret_type
+      changed_when: false
+      failed_when: lab_gateway_pull_secret_type.rc != 0 or lab_gateway_pull_secret_type.stdout != 'kubernetes.io/dockerconfigjson'
+
+  tasks:
+    - name: Apply and verify the Lab gateway
+      block:
+        - name: Validate the workload and autoscaler with the Kubernetes API before applying
+          ansible.builtin.command:
+            argv: [/usr/local/bin/k3s, kubectl, apply, --dry-run=server, -f, -]
+            stdin: "{{ lookup('ansible.builtin.file', lab_gateway_manifest_file) }}"
+          changed_when: false
+
+        - name: Apply the Deployment, ClusterIP Service and HPA
+          ansible.builtin.command:
+            argv: [/usr/local/bin/k3s, kubectl, apply, -f, -]
+            stdin: "{{ lookup('ansible.builtin.file', lab_gateway_manifest_file) }}"
+          register: lab_gateway_apply
+          changed_when: "' created' in lab_gateway_apply.stdout or ' configured' in lab_gateway_apply.stdout"
+
+        - name: Wait for the gateway rollout and first image pull
+          ansible.builtin.command:
+            argv:
+              - /usr/local/bin/k3s
+              - kubectl
+              - rollout
+              - status
+              - "deployment/{{ lab_gateway_name }}"
+              - --namespace
+              - "{{ lab_gateway_namespace }}"
+              - --timeout=30s
+          register: lab_gateway_rollout
+          changed_when: false
+          until: lab_gateway_rollout.rc == 0
+          retries: 6
+          delay: 10
+
+        - name: Wait for HPA to obtain usable resource metrics
+          ansible.builtin.command:
+            argv:
+              - /usr/local/bin/k3s
+              - kubectl
+              - wait
+              - --for=condition=ScalingActive
+              - "hpa/{{ lab_gateway_name }}"
+              - --namespace
+              - "{{ lab_gateway_namespace }}"
+              - --timeout=30s
+          register: lab_gateway_hpa_active
+          changed_when: false
+          until: lab_gateway_hpa_active.rc == 0
+          retries: 3
+          delay: 5
+
+        - name: Read the internal Service address
+          ansible.builtin.command:
+            argv:
+              - /usr/local/bin/k3s
+              - kubectl
+              - get
+              - service
+              - "{{ lab_gateway_name }}"
+              - --namespace
+              - "{{ lab_gateway_namespace }}"
+              - --output
+              - jsonpath={.spec.clusterIP}
+          register: lab_gateway_service_ip
+          changed_when: false
+
+        - name: Check HTTP through the Service from the EC2 node
+          ansible.builtin.uri:
+            url: "http://{{ lab_gateway_service_ip.stdout }}:80/health"
+            status_code: 200
+            return_content: true
+            use_proxy: false
+            timeout: 10
+          register: lab_gateway_health
+          until: lab_gateway_health.status == 200
+          retries: 6
+          delay: 5
+
+        - name: Verify that the response belongs to API Gateway
+          ansible.builtin.assert:
+            that:
+              - lab_gateway_health.json.status == 'ok'
+              - lab_gateway_health.json.service == 'api-gateway'
+
+        - name: Read the Deployment, Service, pod and HPA summary
+          ansible.builtin.command:
+            argv:
+              - /usr/local/bin/k3s
+              - kubectl
+              - get
+              - deployment,service,pods,hpa
+              - --namespace
+              - "{{ lab_gateway_namespace }}"
+              - --selector=app=api-gateway
+              - --output=wide
+          register: lab_gateway_summary
+          changed_when: false
+
+        - name: Report the first workload results
+          ansible.builtin.debug:
+            msg:
+              - "{{ lab_gateway_summary.stdout_lines }}"
+              - "Internal Service health: {{ lab_gateway_health.json }}"
+              - "{{ lab_gateway_deployment.spec.template.spec.containers[0].resources }}"
+
+      rescue:
+        - name: Collect pod status after a failed deployment
+          ansible.builtin.command:
+            argv: [/usr/local/bin/k3s, kubectl, get, pods, --namespace, "{{ lab_gateway_namespace }}", --output=wide]
+          register: lab_gateway_failed_pods
+          changed_when: false
+          failed_when: false
+
+        - name: Collect namespace events without reading secrets
+          ansible.builtin.command:
+            argv: [/usr/local/bin/k3s, kubectl, get, events, --namespace, "{{ lab_gateway_namespace }}", --sort-by=.metadata.creationTimestamp]
+          register: lab_gateway_failed_events
+          changed_when: false
+          failed_when: false
+
+        - name: Collect HPA diagnostics without reading secrets
+          ansible.builtin.command:
+            argv: [/usr/local/bin/k3s, kubectl, describe, hpa, "{{ lab_gateway_name }}", --namespace, "{{ lab_gateway_namespace }}"]
+          register: lab_gateway_failed_hpa
+          changed_when: false
+          failed_when: false
+
+        - name: Show the pod status, HPA diagnostics and latest events
+          ansible.builtin.debug:
+            msg:
+              - "{{ lab_gateway_failed_pods.stdout_lines }}"
+              - "{{ lab_gateway_failed_hpa.stdout_lines }}"
+              - "{{ lab_gateway_failed_events.stdout_lines[-12:] }}"
+
+        - name: Stop rather than report an incomplete deployment as successful
+          ansible.builtin.fail:
+            msg: Gateway deployment or HTTP verification failed. Inspect the pod status and events above before retrying.

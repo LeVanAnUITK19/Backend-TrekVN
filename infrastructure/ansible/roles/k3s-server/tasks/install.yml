@@ -1,0 +1,51 @@
+---
+- name: Check for old cluster data before a fresh installation
+  ansible.builtin.stat:
+    path: /var/lib/rancher/k3s/server
+  register: k3s_old_server_data
+
+- name: Require inspection if data exists without an installed server
+  ansible.builtin.assert:
+    that:
+      - not k3s_old_server_data.stat.exists
+    fail_msg: Old K3s server data exists. Inspect it before installing; this role does not delete or reset clusters.
+
+- name: Install HTTPS download prerequisites
+  ansible.builtin.apt:
+    name:
+      - curl
+      - ca-certificates
+    state: present
+    update_cache: true
+    cache_valid_time: 86400
+
+- name: Create a root-owned installer directory
+  ansible.builtin.file:
+    path: /var/lib/trekvn-bootstrap
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Download the official K3s installer
+  ansible.builtin.get_url:
+    url: https://get.k3s.io
+    dest: /var/lib/trekvn-bootstrap/install-k3s.sh
+    owner: root
+    group: root
+    mode: "0600"
+    timeout: 60
+
+- name: Install the pinned K3s server and register its systemd service
+  ansible.builtin.command:
+    argv:
+      - /bin/sh
+      - /var/lib/trekvn-bootstrap/install-k3s.sh
+      - server
+      - --node-name
+      - "{{ k3s_node_name }}"
+      - --write-kubeconfig-mode
+      - "600"
+    creates: /etc/systemd/system/k3s.service
+  environment:
+    INSTALL_K3S_VERSION: "{{ k3s_version }}"

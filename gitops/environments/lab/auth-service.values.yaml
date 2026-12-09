@@ -1,0 +1,66 @@
+# Immutable image published to the Learner Lab ECR repository.
+image:
+  repository: 809198265709.dkr.ecr.us-east-1.amazonaws.com/trekvn-lab/auth-service
+  digest: sha256:c09e61f7fc19eb609ecee8cd73ed93bd351b769081622d4ee606a9f54eb42f3a
+imagePullSecrets:
+  - name: ecr-pull
+
+# Auth needs MongoDB and JWT secrets to start. RabbitMQ is not deployed in this Lab yet.
+env:
+  - name: NODE_ENV
+    value: production
+  - name: PORT
+    value: "3001"
+  - name: RABBITMQ_ENABLED
+    value: "false"
+  - name: MONGODB_URI
+    valueFrom:
+      secretKeyRef:
+        name: auth-runtime
+        key: MONGODB_URI
+  - name: JWT_SECRET
+    valueFrom:
+      secretKeyRef:
+        name: auth-runtime
+        key: JWT_SECRET
+  - name: JWT_RESET_SECRET
+    valueFrom:
+      secretKeyRef:
+        name: auth-runtime
+        key: JWT_RESET_SECRET
+  - name: METRICS_TOKEN
+    valueFrom:
+      secretKeyRef:
+        name: metrics-scrape-auth
+        key: token
+
+# Auth currently exposes /health, not /ready.
+probes:
+  startup:
+    httpGet:
+      path: /health
+      port: http
+    periodSeconds: 2
+    timeoutSeconds: 2
+    failureThreshold: 30
+  readiness:
+    httpGet:
+      path: /health
+      port: http
+    periodSeconds: 5
+    timeoutSeconds: 2
+    failureThreshold: 3
+  liveness:
+    httpGet:
+      path: /health
+      port: http
+    periodSeconds: 10
+    timeoutSeconds: 2
+    failureThreshold: 3
+
+# Keep the Lab small; this is not a production scaling target.
+autoscaling:
+  enabled: true
+  minReplicas: 1
+  maxReplicas: 2
+  targetCPUUtilizationPercentage: 70

@@ -1,0 +1,199 @@
+---
+- name: Register the Lab observability charts in Argo CD without syncing
+  hosts: k3s_servers
+  gather_facts: false
+  become: true
+  become_user: root
+  vars:
+    lab_observability_project_file: "{{ playbook_dir }}/../../../gitops/observability/project.yaml"
+    lab_observability_prometheus_file: "{{ playbook_dir }}/../../../gitops/observability/prometheus.application.yaml"
+    lab_observability_grafana_file: "{{ playbook_dir }}/../../../gitops/observability/grafana.application.yaml"
+    lab_observability_project: "{{ lookup('ansible.builtin.file', lab_observability_project_file) | from_yaml }}"
+    lab_observability_prometheus: "{{ lookup('ansible.builtin.file', lab_observability_prometheus_file) | from_yaml }}"
+    lab_observability_grafana: "{{ lookup('ansible.builtin.file', lab_observability_grafana_file) | from_yaml }}"
+    lab_observability_existing_project: "{{ (lab_observability_existing_project_result.stdout | from_json) if (lab_observability_existing_project_result.stdout | default('') | trim | length > 0) else {} }}"
+  pre_tasks:
+    - name: Check the target and controller AWS account
+      ansible.builtin.import_tasks: preflight-lab.yml
+
+    - name: Require the expected bounded manual chart Applications
+      ansible.builtin.assert:
+        that:
+          - lab_observability_project.kind == 'AppProject'
+          - lab_observability_project.metadata.name == 'trekvn-observability'
+          - lab_observability_project.metadata.namespace == 'argocd'
+          - lab_observability_project.spec.destinations == [{'server':'https://kubernetes.default.svc','namespace':'trekvn-lab'}]
+          - lab_observability_project.spec.sourceRepos | length == 2
+          - "'https://prometheus-community.github.io/helm-charts' in lab_observability_project.spec.sourceRepos"
+          - "'https://grafana-community.github.io/helm-charts' in lab_observability_project.spec.sourceRepos"
+          - lab_observability_project.spec.clusterResourceWhitelist == [{'group':'rbac.authorization.k8s.io','kind':'ClusterRole'},{'group':'rbac.authorization.k8s.io','kind':'ClusterRoleBinding'}]
+          - lab_observability_prometheus.kind == 'Application'
+          - lab_observability_prometheus.metadata.name == 'trekvn-lab-prometheus'
+          - lab_observability_prometheus.metadata.namespace == 'argocd'
+          - lab_observability_prometheus.spec.project == 'trekvn-observability'
+          - lab_observability_prometheus.spec.source.repoURL == 'https://prometheus-community.github.io/helm-charts'
+          - lab_observability_prometheus.spec.source.chart == 'prometheus'
+          - lab_observability_prometheus.spec.source.targetRevision == '31.0.2'
+          - lab_observability_prometheus.spec.source.helm.releaseName == 'trekvn-lab-prometheus'
+          - lab_observability_prometheus.spec.destination.server == 'https://kubernetes.default.svc'
+          - lab_observability_prometheus.spec.destination.namespace == 'trekvn-lab'
+          - lab_observability_prometheus.spec.source.helm.valuesObject.server.resources.limits.memory == '512Mi'
+          - lab_observability_prometheus.spec.source.helm.valuesObject.server.persistentVolume.storageClass == 'local-path'
+          - lab_observability_grafana.kind == 'Application'
+          - lab_observability_grafana.metadata.name == 'trekvn-lab-grafana'
+          - lab_observability_grafana.metadata.namespace == 'argocd'
+          - lab_observability_grafana.spec.project == 'trekvn-observability'
+          - lab_observability_grafana.spec.source.repoURL == 'https://grafana-community.github.io/helm-charts'
+          - lab_observability_grafana.spec.source.chart == 'grafana'
+          - lab_observability_grafana.spec.source.targetRevision == '14.7.1'
+          - lab_observability_grafana.spec.source.helm.releaseName == 'trekvn-lab-grafana'
+          - lab_observability_grafana.spec.destination.server == 'https://kubernetes.default.svc'
+          - lab_observability_grafana.spec.destination.namespace == 'trekvn-lab'
+          - lab_observability_grafana.spec.source.helm.valuesObject.rbac.namespaced | bool
+          - lab_observability_grafana.spec.source.helm.valuesObject.admin.existingSecret == 'grafana-admin'
+          - lab_observability_grafana.spec.source.helm.valuesObject.service.type == 'ClusterIP'
+          - lab_observability_grafana.spec.source.helm.valuesObject.ingress.enabled == false
+          - "'automated' not in lab_observability_prometheus.spec.get('syncPolicy', {})"
+          - "'automated' not in lab_observability_grafana.spec.get('syncPolicy', {})"
+          - "'operation' not in lab_observability_prometheus"
+          - "'operation' not in lab_observability_grafana"
+        fail_msg: Review the observability project and Application manifests; this playbook only registers these two pinned manual-sync charts.
+
+  tasks:
+    - name: Require the Argo CD AppProject and Application CRDs
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - kubectl
+          - wait
+          - --for=condition=Established
+          - "crd/{{ item }}"
+          - --timeout=30s
+      loop:
+        - appprojects.argoproj.io
+        - applications.argoproj.io
+      changed_when: false
+
+    - name: Require the Argo CD application controller rollout
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - kubectl
+          - rollout
+          - status
+          - statefulset/argocd-application-controller
+          - --namespace=argocd
+          - --timeout=60s
+      changed_when: false
+
+    - name: Read any existing observability project
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - kubectl
+          - get
+          - appproject.argoproj.io/trekvn-observability
+          - --namespace=argocd
+          - --ignore-not-found
+          - --output=json
+      register: lab_observability_existing_project_result
+      changed_when: false
+
+    - name: Stop if the existing project differs from the reviewed allow-list
+      ansible.builtin.assert:
+        that:
+          - lab_observability_existing_project.spec == lab_observability_project.spec
+        fail_msg: An existing trekvn-observability AppProject differs. Review it manually; this playbook will not replace its permissions.
+      when: lab_observability_existing_project | length > 0
+
+    - name: Read existing monitoring Applications before registration
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - kubectl
+          - get
+          - "application.argoproj.io/{{ item.name }}"
+          - --namespace=argocd
+          - --ignore-not-found
+          - --output=json
+      loop:
+        - name: trekvn-lab-prometheus
+          register_name: prometheus
+        - name: trekvn-lab-grafana
+          register_name: grafana
+      register: lab_observability_existing_apps_result
+      changed_when: false
+
+    - name: Stop if an existing Application identity differs or is syncing
+      ansible.builtin.assert:
+        that:
+          - (item.stdout | from_json).spec.project == (lab_observability_prometheus.spec.project if item.item.register_name == 'prometheus' else lab_observability_grafana.spec.project)
+          - ((item.stdout | from_json).spec.source.keys() | sort) == ((lab_observability_prometheus.spec.source.keys() | sort) if item.item.register_name == 'prometheus' else (lab_observability_grafana.spec.source.keys() | sort))
+          - (item.stdout | from_json).spec.source.repoURL == (lab_observability_prometheus.spec.source.repoURL if item.item.register_name == 'prometheus' else lab_observability_grafana.spec.source.repoURL)
+          - (item.stdout | from_json).spec.source.chart == (lab_observability_prometheus.spec.source.chart if item.item.register_name == 'prometheus' else lab_observability_grafana.spec.source.chart)
+          - (item.stdout | from_json).spec.source.targetRevision == (lab_observability_prometheus.spec.source.targetRevision if item.item.register_name == 'prometheus' else lab_observability_grafana.spec.source.targetRevision)
+          - ((item.stdout | from_json).spec.source.helm.keys() | sort) == ((lab_observability_prometheus.spec.source.helm.keys() | sort) if item.item.register_name == 'prometheus' else (lab_observability_grafana.spec.source.helm.keys() | sort))
+          - (item.stdout | from_json).spec.source.helm.releaseName == (lab_observability_prometheus.spec.source.helm.releaseName if item.item.register_name == 'prometheus' else lab_observability_grafana.spec.source.helm.releaseName)
+          - (item.stdout | from_json).spec.destination == (lab_observability_prometheus.spec.destination if item.item.register_name == 'prometheus' else lab_observability_grafana.spec.destination)
+          - "'automated' not in (item.stdout | from_json).spec.get('syncPolicy', {})"
+          - "'operation' not in (item.stdout | from_json)"
+        fail_msg: The existing monitoring Application differs or has an active sync operation. Inspect it manually before changing its registration.
+      loop: "{{ lab_observability_existing_apps_result.results }}"
+      when: item.stdout | trim | length > 0
+
+    - name: Validate the project and Applications with the API before writing them
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - kubectl
+          - apply
+          - --dry-run=server
+          - --validate=strict
+          - -f
+          - "-"
+        stdin: "{{ item | to_nice_yaml }}"
+      loop:
+        - "{{ lab_observability_project }}"
+        - "{{ lab_observability_prometheus }}"
+        - "{{ lab_observability_grafana }}"
+      changed_when: false
+
+    - name: Register the reviewed project and Applications without syncing
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - kubectl
+          - apply
+          - -f
+          - "-"
+        stdin: "{{ item | to_nice_yaml }}"
+      loop:
+        - "{{ lab_observability_project }}"
+        - "{{ lab_observability_prometheus }}"
+        - "{{ lab_observability_grafana }}"
+      register: lab_observability_registration_result
+      changed_when: "' created' in lab_observability_registration_result.stdout or ' configured' in lab_observability_registration_result.stdout"
+
+    - name: Read comparison status after registration
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - kubectl
+          - get
+          - "application.argoproj.io/{{ item }}"
+          - --namespace=argocd
+          - --output=json
+      loop:
+        - trekvn-lab-prometheus
+        - trekvn-lab-grafana
+      register: lab_observability_status_results
+      changed_when: false
+
+    - name: Report registration separately from synchronization
+      ansible.builtin.debug:
+        msg:
+          - "Registered the Prometheus and Grafana chart Applications in trekvn-observability."
+          - "Prometheus chart: 31.0.2; Grafana chart: 14.7.1; both are manual sync and namespace-scoped to trekvn-lab."
+          - "Prometheus sync={{ ((lab_observability_status_results.results[0].stdout | from_json).get('status', {}).get('sync', {}).get('status', 'pending comparison')) }}; health={{ ((lab_observability_status_results.results[0].stdout | from_json).get('status', {}).get('health', {}).get('status', 'pending comparison')) }}."
+          - "Grafana sync={{ ((lab_observability_status_results.results[1].stdout | from_json).get('status', {}).get('sync', {}).get('status', 'pending comparison')) }}; health={{ ((lab_observability_status_results.results[1].stdout | from_json).get('status', {}).get('health', {}).get('status', 'pending comparison')) }}."
+          - "No chart workload was synced, pruned, scaled, or restarted. Review both diffs in Argo CD before syncing."

@@ -1,0 +1,59 @@
+# Small single-node Lab. These bounds must be reviewed before adding many apps.
+global:
+  image:
+    tag: v3.6.3
+
+controller:
+  replicas: 1
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: 500m, memory: 512Mi}
+
+repoServer:
+  replicas: 1
+  autoscaling:
+    enabled: false
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {cpu: 500m, memory: 512Mi}
+
+server:
+  replicas: 1
+  autoscaling:
+    enabled: false
+  service:
+    type: ClusterIP
+  ingress:
+    enabled: false
+  resources:
+    requests: {cpu: 50m, memory: 96Mi}
+    limits: {cpu: 250m, memory: 256Mi}
+
+redis:
+  enabled: true
+  resources:
+    requests: {cpu: 25m, memory: 32Mi}
+    limits: {cpu: 100m, memory: 128Mi}
+redis-ha:
+  enabled: false
+redisSecretInit:
+  resources:
+    requests: {cpu: 25m, memory: 32Mi}
+    limits: {cpu: 100m, memory: 64Mi}
+
+# Chart 10.20.0 has no applicationSet.enabled switch. Zero replicas stops its controller.
+applicationSet:
+  replicas: 0
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {cpu: 250m, memory: 128Mi}
+dex:
+  enabled: false
+notifications:
+  enabled: false
+commitServer:
+  enabled: false
+
+configs:
+  params:
+    server.insecure: false

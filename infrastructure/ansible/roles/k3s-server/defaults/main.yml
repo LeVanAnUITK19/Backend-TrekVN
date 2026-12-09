@@ -1,0 +1,4 @@
+---
+# Each environment must choose its own version explicitly.
+k3s_version: ""
+k3s_node_name: "{{ inventory_hostname }}"

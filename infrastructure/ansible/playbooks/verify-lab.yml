@@ -1,0 +1,41 @@
+---
+- name: Verify Ansible access to the Lab through SSM
+  hosts: k3s_servers
+  gather_facts: false
+  tasks:
+    - name: Check the target and controller AWS account
+      ansible.builtin.import_tasks: preflight-lab.yml
+
+    - name: Check remote Python through SSM and S3 transfer
+      ansible.builtin.ping:
+
+    - name: Verify sudo can execute as root
+      become: true
+      become_user: root
+      ansible.builtin.command:
+        argv: [id, -un]
+      register: lab_sudo_user
+      changed_when: false
+      failed_when: lab_sudo_user.rc != 0 or lab_sudo_user.stdout != 'root'
+
+    - name: Check whether K3s is installed
+      become: true
+      become_user: root
+      ansible.builtin.stat:
+        path: /usr/local/bin/k3s
+      register: lab_k3s_binary
+
+    - name: Read the existing K3s version
+      become: true
+      become_user: root
+      ansible.builtin.command:
+        argv: [/usr/local/bin/k3s, --version]
+      register: lab_k3s_version
+      changed_when: false
+      when: lab_k3s_binary.stat.exists
+
+    - name: Report connection results
+      ansible.builtin.debug:
+        msg:
+          - "SSM/Python OK; sudo user: {{ lab_sudo_user.stdout }}"
+          - "{{ lab_k3s_version.stdout | default('K3s is not installed; this playbook does not install it.') }}"

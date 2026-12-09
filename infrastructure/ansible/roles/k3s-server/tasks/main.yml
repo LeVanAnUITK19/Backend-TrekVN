@@ -1,0 +1,99 @@
+---
+- name: Validate supported OS and bootstrap inputs
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.distribution == 'Ubuntu'
+      - ansible_facts.distribution_version == '24.04'
+      - ansible_facts.architecture == 'x86_64'
+      - ansible_facts.service_mgr == 'systemd'
+      - k3s_version is match('^v[0-9]+[.][0-9]+[.][0-9]+[+]k3s[0-9]+$')
+      - k3s_node_name | length <= 63
+      - k3s_node_name is match('^[a-z0-9]([a-z0-9-]*[a-z0-9])?$')
+    fail_msg: This Lab role requires Ubuntu 24.04 x86_64 with systemd, an explicit K3s version and a valid node name.
+
+- name: Inspect the existing K3s binary
+  ansible.builtin.stat:
+    path: /usr/local/bin/k3s
+  register: k3s_existing_binary
+
+- name: Inspect the existing K3s service unit
+  ansible.builtin.stat:
+    path: /etc/systemd/system/k3s.service
+  register: k3s_existing_unit
+
+- name: Stop if the binary and service indicate an incomplete installation
+  ansible.builtin.assert:
+    that:
+      - k3s_existing_binary.stat.exists == k3s_existing_unit.stat.exists
+    fail_msg: Partial K3s installation detected. Inspect the existing installation before retrying; no automatic reinstall is performed.
+
+- name: Read the installed K3s version
+  ansible.builtin.command:
+    argv: [/usr/local/bin/k3s, --version]
+  register: k3s_existing_version
+  changed_when: false
+  when: k3s_existing_binary.stat.exists
+
+- name: Stop rather than upgrade or downgrade an existing installation
+  ansible.builtin.assert:
+    that:
+      - k3s_existing_version.stdout_lines[0].split()[2] == k3s_version
+    fail_msg: Existing K3s version differs from the Lab pin. Review the version and plan a separate upgrade.
+  when: k3s_existing_binary.stat.exists
+
+- name: Install K3s only when the node has no binary or service
+  ansible.builtin.include_tasks: install.yml
+  when: not k3s_existing_binary.stat.exists
+
+- name: Ensure the K3s service is enabled and running
+  ansible.builtin.systemd_service:
+    name: k3s
+    enabled: true
+    state: started
+
+- name: Wait for K3s to create its administrator kubeconfig
+  ansible.builtin.wait_for:
+    path: /etc/rancher/k3s/k3s.yaml
+    timeout: 120
+
+- name: Keep the administrator kubeconfig accessible only by root
+  ansible.builtin.file:
+    path: /etc/rancher/k3s/k3s.yaml
+    state: file
+    owner: root
+    group: root
+    mode: "0600"
+
+- name: Wait for the configured node to become Ready
+  ansible.builtin.command:
+    argv:
+      - /usr/local/bin/k3s
+      - kubectl
+      - wait
+      - --for=condition=Ready
+      - "node/{{ k3s_node_name }}"
+      - --timeout=30s
+  register: k3s_node_ready
+  changed_when: false
+  until: k3s_node_ready.rc == 0
+  retries: 6
+  delay: 10
+
+- name: Verify the final installed K3s version
+  ansible.builtin.command:
+    argv: [/usr/local/bin/k3s, --version]
+  register: k3s_final_version
+  changed_when: false
+  failed_when: k3s_final_version.rc != 0 or k3s_final_version.stdout_lines[0].split()[2] != k3s_version
+
+- name: Read the node summary
+  ansible.builtin.command:
+    argv: [/usr/local/bin/k3s, kubectl, get, nodes, -o, wide]
+  register: k3s_node_summary
+  changed_when: false
+
+- name: Report bootstrap results without exposing cluster credentials
+  ansible.builtin.debug:
+    msg:
+      - "{{ k3s_final_version.stdout_lines[0] }}"
+      - "{{ k3s_node_summary.stdout_lines }}"

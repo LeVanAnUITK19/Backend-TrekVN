@@ -1,0 +1,121 @@
+---
+- name: Validate the namespace and pull secret names
+  ansible.builtin.assert:
+    that:
+      - lab_namespace | length <= 63
+      - lab_namespace is match('^[a-z0-9]([a-z0-9-]*[a-z0-9])?$')
+      - lab_registry_secret_name | length <= 63
+      - lab_registry_secret_name is match('^[a-z0-9]([a-z0-9-]*[a-z0-9])?$')
+    fail_msg: Use DNS-compatible namespace and secret names of at most 63 characters.
+
+- name: Check the SSM transfer bucket versioning before sending credentials
+  ansible.builtin.command:
+    argv:
+      - aws
+      - s3api
+      - get-bucket-versioning
+      - --bucket
+      - "{{ ansible_aws_ssm_bucket_name }}"
+      - --expected-bucket-owner
+      - "{{ lab_expected_account_id }}"
+      - --region
+      - "{{ ansible_aws_ssm_region }}"
+      - --query
+      - Status
+      - --output
+      - text
+      - --no-cli-pager
+  delegate_to: localhost
+  become: false
+  vars:
+    ansible_connection: local
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  register: lab_transfer_bucket_versioning
+  changed_when: false
+
+- name: Require the dedicated unversioned SSM transfer bucket
+  ansible.builtin.assert:
+    that:
+      - lab_transfer_bucket_versioning.stdout | trim == 'None'
+    fail_msg: Use the dedicated never-versioned Ansible transfer bucket; do not send credentials through a versioned state bucket.
+
+- name: Get a fresh ECR password using the WSL controller credentials
+  ansible.builtin.command:
+    argv:
+      - aws
+      - ecr
+      - get-login-password
+      - --region
+      - "{{ ansible_aws_ssm_region }}"
+      - --no-cli-pager
+  delegate_to: localhost
+  become: false
+  vars:
+    ansible_connection: local
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  register: lab_ecr_login_password
+  changed_when: false
+  no_log: true
+
+- name: Ensure ECR returned a nonempty password
+  ansible.builtin.assert:
+    that:
+      - lab_ecr_login_password.stdout | trim | length > 0
+  no_log: true
+
+- name: Create or retain the application namespace
+  ansible.builtin.command:
+    argv: [/usr/local/bin/k3s, kubectl, apply, -f, -]
+    stdin: >-
+      {{ {'apiVersion': 'v1', 'kind': 'Namespace',
+          'metadata': {'name': lab_namespace}} | to_json }}
+  register: lab_namespace_apply
+  changed_when: "' created' in lab_namespace_apply.stdout or ' configured' in lab_namespace_apply.stdout"
+
+- name: Apply the pull secret through stdin without logging its credentials
+  ansible.builtin.command:
+    argv: [/usr/local/bin/k3s, kubectl, apply, -f, -]
+    stdin: >-
+      {{ {
+        'apiVersion': 'v1',
+        'kind': 'Secret',
+        'metadata': {'name': lab_registry_secret_name, 'namespace': lab_namespace},
+        'type': 'kubernetes.io/dockerconfigjson',
+        'data': {
+          '.dockerconfigjson': ({
+            'auths': {
+              lab_ecr_registry: {
+                'auth': ('AWS:' ~ (lab_ecr_login_password.stdout | trim)) | b64encode
+              }
+            }
+          } | to_json | b64encode)
+        }
+      } | to_json }}
+  register: lab_registry_secret_apply
+  changed_when: "' created' in lab_registry_secret_apply.stdout or ' configured' in lab_registry_secret_apply.stdout"
+  no_log: true
+  diff: false
+
+- name: Verify only the secret type without reading its credential data
+  ansible.builtin.command:
+    argv:
+      - /usr/local/bin/k3s
+      - kubectl
+      - get
+      - secret
+      - "{{ lab_registry_secret_name }}"
+      - --namespace
+      - "{{ lab_namespace }}"
+      - --output
+      - jsonpath={.type}
+  register: lab_registry_secret_type
+  changed_when: false
+  failed_when: lab_registry_secret_type.rc != 0 or lab_registry_secret_type.stdout != 'kubernetes.io/dockerconfigjson'
+
+- name: Report the pull secret reference without exposing credentials
+  ansible.builtin.debug:
+    msg:
+      - "Namespace: {{ lab_namespace }}"
+      - "Image pull secret: {{ lab_registry_secret_name }}"
+      - "Registry: {{ lab_ecr_registry }}"
+      - "Secret metadata verified; an actual image pull has not been tested by this playbook."

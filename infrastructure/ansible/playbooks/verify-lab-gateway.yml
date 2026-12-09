@@ -1,0 +1,103 @@
+---
+- name: Verify the existing gateway without applying or restarting it
+  hosts: k3s_servers
+  gather_facts: false
+  become: true
+  become_user: root
+  pre_tasks:
+    - name: Check the target and controller AWS account
+      ansible.builtin.import_tasks: preflight-lab.yml
+
+  tasks:
+    - name: Wait for the Lab node to be Ready
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - kubectl
+          - wait
+          - --for=condition=Ready
+          - "node/{{ k3s_node_name }}"
+          - --timeout=30s
+      changed_when: false
+
+    - name: Allow the existing gateway to retry image pulls and finish its rollout
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - kubectl
+          - rollout
+          - status
+          - deployment/api-gateway
+          - --namespace=trekvn-lab
+          - --timeout=60s
+      register: lab_gateway_verified_rollout
+      changed_when: false
+      until: lab_gateway_verified_rollout.rc == 0
+      retries: 6
+      delay: 5
+
+    - name: Wait for usable gateway HPA metrics
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - kubectl
+          - wait
+          - --for=condition=ScalingActive
+          - hpa/api-gateway
+          - --namespace=trekvn-lab
+          - --timeout=30s
+      register: lab_gateway_verified_hpa
+      changed_when: false
+      until: lab_gateway_verified_hpa.rc == 0
+      retries: 3
+      delay: 5
+
+    - name: Read the existing gateway Service address
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - kubectl
+          - get
+          - service/api-gateway
+          - --namespace=trekvn-lab
+          - --output=jsonpath={.spec.clusterIP}
+      register: lab_gateway_verified_service
+      changed_when: false
+
+    - name: Check the gateway health endpoint through its Service
+      ansible.builtin.uri:
+        url: "http://{{ lab_gateway_verified_service.stdout }}:80/health"
+        status_code: 200
+        return_content: true
+        use_proxy: false
+        timeout: 10
+      register: lab_gateway_verified_health
+      until: lab_gateway_verified_health.status == 200
+      retries: 6
+      delay: 5
+
+    - name: Require the API gateway health response
+      ansible.builtin.assert:
+        that:
+          - lab_gateway_verified_health.json.status == 'ok'
+          - lab_gateway_verified_health.json.service == 'api-gateway'
+
+    - name: Read the existing gateway resource summary
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - kubectl
+          - get
+          - deployment,service,pods,hpa
+          - --namespace=trekvn-lab
+          - --selector=app=api-gateway
+          - --output=wide
+      register: lab_gateway_verified_summary
+      changed_when: false
+
+    - name: Report gateway verification without changing desired state
+      ansible.builtin.debug:
+        msg:
+          - "{{ lab_gateway_verified_summary.stdout_lines }}"
+          - "Internal Service health: {{ lab_gateway_verified_health.json }}"
+          - "No gateway manifest apply, scale or rollout restart was requested."

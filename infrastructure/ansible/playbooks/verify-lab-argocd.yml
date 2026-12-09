@@ -1,0 +1,83 @@
+---
+- name: Verify the existing Argo CD release without installing or upgrading it
+  hosts: k3s_servers
+  gather_facts: false
+  become: true
+  become_user: root
+  vars_files:
+    - "{{ playbook_dir }}/../../../gitops/bootstrap/argocd-lab.lock.yml"
+  vars:
+    lab_argocd_releases: "{{ lab_argocd_release_list.stdout | from_json }}"
+    lab_argocd_core_workloads:
+      - statefulset/argocd-application-controller
+      - deployment/argocd-repo-server
+      - deployment/argocd-server
+      - deployment/argocd-redis
+  pre_tasks:
+    - name: Check the target and controller AWS account
+      ansible.builtin.import_tasks: preflight-lab.yml
+
+  tasks:
+    - name: Read release metadata without printing Helm values or Secrets
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/helm
+          - list
+          - --kubeconfig
+          - /etc/rancher/k3s/k3s.yaml
+          - --namespace
+          - argocd
+          - --filter
+          - "^argocd$"
+          - --output=json
+      register: lab_argocd_release_list
+      changed_when: false
+
+    - name: Require the existing Argo CD release before checking its status
+      ansible.builtin.assert:
+        that:
+          - lab_argocd_releases | length == 1
+        fail_msg: Release argocd was not found. Inspect the installation output before running another install.
+
+    - name: Verify the release is deployed at the pinned versions
+      ansible.builtin.assert:
+        that:
+          - lab_argocd_releases[0].status == 'deployed'
+          - lab_argocd_releases[0].chart == 'argo-cd-' ~ lab_argocd_chart_version
+          - lab_argocd_releases[0].app_version == lab_argocd_app_version
+        fail_msg: Inspect the Argo CD release status/version; this verification does not upgrade, roll back or remove it.
+
+    - name: Wait for the four core workloads without changing their configuration
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - kubectl
+          - rollout
+          - status
+          - "{{ item }}"
+          - --namespace
+          - argocd
+          - --timeout=60s
+      loop: "{{ lab_argocd_core_workloads }}"
+      changed_when: false
+
+    - name: Read all platform workload and Service status
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - kubectl
+          - get
+          - deployments,statefulsets,pods,services
+          - --namespace
+          - argocd
+          - --output=wide
+      register: lab_argocd_verified_summary
+      changed_when: false
+
+    - name: Report verified release and workload status without credentials
+      ansible.builtin.debug:
+        msg:
+          - "Release argocd is deployed: chart {{ lab_argocd_chart_version }}, Argo CD {{ lab_argocd_app_version }}."
+          - "The four core workload rollouts are ready; ApplicationSet controller replicas=0 is intentional."
+          - "{{ lab_argocd_verified_summary.stdout_lines }}"
+          - "No install, upgrade, resource apply or Secret contents were requested. This verifies the platform, not Application sync."

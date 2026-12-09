@@ -1,0 +1,7 @@
+---
+# Versions verified together for this Lab bootstrap. Change deliberately, not to latest.
+lab_argocd_chart_version: "10.20.0"
+lab_argocd_app_version: "v3.6.3"
+lab_argocd_chart_repository: https://argoproj.github.io/argo-helm
+lab_argocd_chart_sha256: 1b0a923d9deba35ea51058434c12c102ea03d6b24e6d496bf44f559b0da01dda
+lab_argocd_helm_version: "v4.3.2"

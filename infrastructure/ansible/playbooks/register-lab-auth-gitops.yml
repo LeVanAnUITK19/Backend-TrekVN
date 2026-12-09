@@ -1,0 +1,149 @@
+---
+- name: Register the Lab Auth source in Argo CD without syncing workloads
+  hosts: k3s_servers
+  gather_facts: false
+  become: true
+  become_user: root
+  vars:
+    lab_auth_gitops_application_file: "{{ playbook_dir }}/../../../gitops/environments/lab/auth-service.application.yaml"
+    lab_auth_gitops_application: "{{ lookup('ansible.builtin.file', lab_auth_gitops_application_file) | from_yaml }}"
+    lab_auth_gitops_source: "{{ lab_auth_gitops_application.spec.source }}"
+    lab_auth_gitops_project: "{{ (lab_auth_gitops_project_result.stdout | from_json) if (lab_auth_gitops_project_result.stdout | default('') | trim | length > 0) else {} }}"
+    lab_auth_gitops_existing: "{{ (lab_auth_gitops_existing_result.stdout | from_json) if (lab_auth_gitops_existing_result.stdout | default('') | trim | length > 0) else {} }}"
+    lab_auth_gitops_status: "{{ (lab_auth_gitops_status_result.stdout | from_json).get('status', {}) }}"
+  pre_tasks:
+    - name: Check the target and controller AWS account
+      ansible.builtin.import_tasks: preflight-lab.yml
+
+    - name: Require the expected manual Auth Application before connecting
+      ansible.builtin.assert:
+        that:
+          - lab_auth_gitops_application.kind == 'Application'
+          - lab_auth_gitops_application.metadata.name == 'trekvn-lab-auth'
+          - lab_auth_gitops_application.metadata.namespace == 'argocd'
+          - lab_auth_gitops_application.metadata.get('finalizers', []) == []
+          - lab_auth_gitops_application.spec.project == 'trekvn-lab'
+          - lab_auth_gitops_application.spec.destination == {'server':'https://kubernetes.default.svc', 'namespace':'trekvn-lab'}
+          - lab_auth_gitops_source.repoURL == 'https://github.com/LeVanAnUITK19/Backend-TrekVN.git'
+          - lab_auth_gitops_source.targetRevision == 'test'
+          - lab_auth_gitops_source.path == 'gitops/charts/microservice'
+          - lab_auth_gitops_source.helm.releaseName == 'auth-service'
+          - lab_auth_gitops_source.helm.valueFiles == ['../../values/common/services/auth-service.yaml', '../../environments/lab/auth-service.values.yaml']
+          - "'automated' not in lab_auth_gitops_application.spec.get('syncPolicy', {})"
+          - "'operation' not in lab_auth_gitops_application"
+        fail_msg: Review auth-service.application.yaml. This playbook only registers the expected manual Lab Auth Application.
+
+  tasks:
+    - name: Require the Argo CD Application CRD to be established
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - kubectl
+          - wait
+          - --for=condition=Established
+          - crd/applications.argoproj.io
+          - --timeout=30s
+      changed_when: false
+
+    - name: Require the Argo CD application controller rollout
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - kubectl
+          - rollout
+          - status
+          - statefulset/argocd-application-controller
+          - --namespace=argocd
+          - --timeout=60s
+      changed_when: false
+
+    - name: Read the existing Lab AppProject
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - kubectl
+          - get
+          - appproject.argoproj.io/trekvn-lab
+          - --namespace=argocd
+          - --output=json
+      register: lab_auth_gitops_project_result
+      changed_when: false
+
+    - name: Require the Lab AppProject to allow this Git source and namespace
+      ansible.builtin.assert:
+        that:
+          - "'https://github.com/LeVanAnUITK19/Backend-TrekVN.git' in lab_auth_gitops_project.spec.sourceRepos"
+          - "{'server':'https://kubernetes.default.svc', 'namespace':'trekvn-lab'} in lab_auth_gitops_project.spec.destinations"
+        fail_msg: The existing trekvn-lab AppProject does not allow the expected source and destination.
+
+    - name: Read any existing Auth Application before changing its registration
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - kubectl
+          - get
+          - application.argoproj.io/trekvn-lab-auth
+          - --namespace=argocd
+          - --ignore-not-found
+          - --output=json
+      register: lab_auth_gitops_existing_result
+      changed_when: false
+
+    - name: Stop if registration would replace a different or active Application
+      ansible.builtin.assert:
+        that:
+          - lab_auth_gitops_existing.spec.project == lab_auth_gitops_application.spec.project
+          - lab_auth_gitops_existing.spec.source == lab_auth_gitops_source
+          - lab_auth_gitops_existing.spec.destination == lab_auth_gitops_application.spec.destination
+          - "'sources' not in lab_auth_gitops_existing.spec"
+          - "'automated' not in lab_auth_gitops_existing.spec.get('syncPolicy', {})"
+          - "'operation' not in lab_auth_gitops_existing"
+        fail_msg: The existing Auth Application differs or is syncing. Inspect it in Argo CD; do not overwrite it with this registration playbook.
+      when: lab_auth_gitops_existing | length > 0
+
+    - name: Validate the Application with the Kubernetes API before writing it
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - kubectl
+          - apply
+          - --dry-run=server
+          - --validate=strict
+          - -f
+          - "-"
+        stdin: "{{ lab_auth_gitops_application | to_nice_yaml }}"
+      changed_when: false
+
+    - name: Register the Auth Application without requesting a sync
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - kubectl
+          - apply
+          - -f
+          - "-"
+        stdin: "{{ lab_auth_gitops_application | to_nice_yaml }}"
+      register: lab_auth_gitops_registration
+      changed_when: "' created' in lab_auth_gitops_registration.stdout or ' configured' in lab_auth_gitops_registration.stdout"
+
+    - name: Read comparison status after registration
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - kubectl
+          - get
+          - application.argoproj.io/trekvn-lab-auth
+          - --namespace=argocd
+          - --output=json
+      register: lab_auth_gitops_status_result
+      changed_when: false
+
+    - name: Report registration separately from sync or runtime verification
+      ansible.builtin.debug:
+        msg:
+          - "Registered trekvn-lab-auth in project trekvn-lab with manual sync."
+          - "Source: test / gitops/charts/microservice; releaseName: auth-service."
+          - "Resolved revision: {{ lab_auth_gitops_status.get('sync', {}).get('revision', 'pending comparison') }}"
+          - "Sync: {{ lab_auth_gitops_status.get('sync', {}).get('status', 'pending comparison') }}; health: {{ lab_auth_gitops_status.get('health', {}).get('status', 'pending comparison') }}"
+          - "Open the Auth Application in Argo CD, refresh, and review the commit and diff before the first manual sync."
+          - "This playbook only registers the Application; it does not sync, prune, scale, or restart workloads."
