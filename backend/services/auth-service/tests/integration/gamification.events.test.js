@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const os = require('node:os');
 const { MongoMemoryReplSet } = require('mongodb-memory-server');
 const Profile = require('../../src/models/UserRankProfile');
 const Rank = require('../../src/models/RankDefinition');
@@ -14,7 +15,7 @@ let replSet;
 let userId;
 beforeAll(async () => {
   replSet = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger' } });
-  await mongoose.connect(replSet.getUri());
+  await mongoose.connect(replSet.getUri(), { runtimeAdapters: { os } });
   await Promise.all([Profile.init(), Rank.init(), History.init(), Transaction.init(), Receipt.init()]);
 }, 120000);
 afterAll(async () => {

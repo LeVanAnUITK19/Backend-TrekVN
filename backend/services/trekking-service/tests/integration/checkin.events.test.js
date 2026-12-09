@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const os = require('node:os');
 const { MongoMemoryReplSet } = require('mongodb-memory-server');
 const Journey = require('../../src/models/Journey');
 const Receipt = require('../../src/models/ProcessedEvent');
@@ -8,7 +9,7 @@ let replSet, journey, badgeSpy;
 const originalFetch = global.fetch;
 beforeAll(async () => {
   replSet = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger' } });
-  await mongoose.connect(replSet.getUri());
+  await mongoose.connect(replSet.getUri(), { runtimeAdapters: { os } });
   await Receipt.init();
 }, 120000);
 afterAll(async () => { await mongoose.disconnect(); await replSet.stop(); });

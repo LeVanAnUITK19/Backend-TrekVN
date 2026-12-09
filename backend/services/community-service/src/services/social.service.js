@@ -78,8 +78,8 @@ function createSocialService(events) {
         await mongoose.connection.transaction(async session => {
           c = await Conversation.findOne({ directKey: ids.join(':') }).session(session);
           if (c) return;
-          [c] = await Conversation.create([{ kind: 'DIRECT', directKey: ids.join(':'), ownerId: userId, memberIds: ids }], { session });
-          await ConversationMember.create(ids.map(id => ({ conversationId: c._id, userId: id })), { session });
+          [c] = await Conversation.create([{ kind: 'DIRECT', directKey: ids.join(':'), ownerId: userId, memberIds: ids }], { session, ordered: true });
+          await ConversationMember.create(ids.map(id => ({ conversationId: c._id, userId: id })), { session, ordered: true });
         });
       } catch (err) { if (err.code !== 11000) throw err; c = await Conversation.findOne({ directKey: ids.join(':') }); }
       changed(c); return dto(c, userId);
@@ -90,8 +90,8 @@ function createSocialService(events) {
       await membersExist(ids);
       let c;
       await mongoose.connection.transaction(async session => {
-        [c] = await Conversation.create([{ kind: 'GROUP', name: body.name, ownerId: userId, memberIds: ids }], { session });
-        await ConversationMember.create(ids.map(id => ({ conversationId: c._id, userId: id })), { session });
+        [c] = await Conversation.create([{ kind: 'GROUP', name: body.name, ownerId: userId, memberIds: ids }], { session, ordered: true });
+        await ConversationMember.create(ids.map(id => ({ conversationId: c._id, userId: id })), { session, ordered: true });
       });
       changed(c); return dto(c, userId);
     },
@@ -123,7 +123,7 @@ function createSocialService(events) {
         if (add && !c.memberIds.includes(target)) {
           if (c.memberIds.length >= 50) fail('GROUP_FULL', 'Nhóm tối đa 50 thành viên');
           c.memberIds.push(target); recipients.push(target);
-          await ConversationMember.create([{ conversationId: id, userId: target, joinedSequence: c.sequence, readSequence: c.sequence }], { session });
+          await ConversationMember.create([{ conversationId: id, userId: target, joinedSequence: c.sequence, readSequence: c.sequence }], { session, ordered: true });
         } else if (!add) {
           c.memberIds = c.memberIds.filter(value => value !== target);
           await ConversationMember.deleteOne({ conversationId: id, userId: target }, { session });
@@ -147,7 +147,7 @@ function createSocialService(events) {
         if (m) { if (m.content !== body.content && !m.deleted) fail('KEY_REUSED', 'Mã gửi đã dùng cho nội dung khác'); return; }
         if (c.disabled) fail('GROUP_DISABLED', 'Hội thoại đang bị tạm ngưng');
         c.sequence++; c.lastMessageAt = new Date(); await c.save({ session });
-        [m] = await Message.create([{ conversationId: id, senderId: userId, sequence: c.sequence, ...body }], { session });
+        [m] = await Message.create([{ conversationId: id, senderId: userId, sequence: c.sequence, ...body }], { session, ordered: true });
         await ConversationMember.updateOne({ conversationId: id, userId }, { $max: { readSequence: c.sequence } }, { session });
       });
       changed(c, 'message.created', m._id); return messageDto(m);
@@ -192,7 +192,7 @@ function createSocialService(events) {
       await mongoose.connection.transaction(async session => {
         c = await Conversation.findOneAndUpdate({ _id: id, kind: 'GROUP' }, { $set: { disabled, moderationReason: reason }, $inc: { __v: 1 } }, { new: true, session });
         if (!c) throw notFound();
-        await SocialModerationLog.create([{ adminId, entityId: id, action: disabled ? 'DISABLE_GROUP' : 'ENABLE_GROUP', reason }], { session });
+        await SocialModerationLog.create([{ adminId, entityId: id, action: disabled ? 'DISABLE_GROUP' : 'ENABLE_GROUP', reason }], { session, ordered: true });
       });
       changed(c); return { conversationId: id, disabled };
     },
@@ -207,7 +207,7 @@ function createSocialService(events) {
         if (body.action === 'REMOVE') await Message.updateOne({ _id: report.messageId }, { $set: { content: '', deleted: true } }, { session });
         report.status = body.action === 'REMOVE' ? 'RESOLVED' : 'DISMISSED';
         report.resolution = body.reason; report.resolvedBy = adminId; report.resolvedAt = new Date(); await report.save({ session });
-        await SocialModerationLog.create([{ adminId, entityId: id, action: body.action, reason: body.reason }], { session });
+        await SocialModerationLog.create([{ adminId, entityId: id, action: body.action, reason: body.reason }], { session, ordered: true });
       });
       if (c && body.action === 'REMOVE') changed(c, 'message.deleted', report.messageId);
       return { reportId: id, status: report.status };

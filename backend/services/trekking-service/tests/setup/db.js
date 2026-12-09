@@ -2,6 +2,7 @@
 
 const mongoose = require('mongoose');
 const net = require('node:net');
+const os = require('node:os');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 
 let mongoServer;
@@ -18,7 +19,7 @@ const connect = async () => {
   });
   mongoServer = await MongoMemoryServer.create({ instance: { port, ip: '127.0.0.1' } });
   const uri = mongoServer.getUri();
-  await mongoose.connect(uri);
+  await mongoose.connect(uri, { runtimeAdapters: { os } });
 };
 
 const disconnect = async () => {

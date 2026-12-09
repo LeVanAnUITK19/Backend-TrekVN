@@ -1,12 +1,13 @@
 const mongoose = require('mongoose');
 const { MongoMemoryServer } = require('mongodb-memory-server');
+const os = require('node:os');
 
 let mongoServer;
 
 const connect = async () => {
   mongoServer = await MongoMemoryServer.create();
   const uri = mongoServer.getUri();
-  await mongoose.connect(uri);
+  await mongoose.connect(uri, { runtimeAdapters: { os } });
 };
 
 const disconnect = async () => {
