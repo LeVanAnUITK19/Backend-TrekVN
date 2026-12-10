@@ -7,6 +7,7 @@ const History = require('../../src/models/RankHistory');
 const Transaction = require('../../src/models/XpTransaction');
 const Receipt = require('../../src/models/ProcessedEvent');
 const { handleEvent } = require('../../src/services/gamificationEvent.service');
+const { getMyRankProgress } = require('../../src/services/gamification.service');
 const rankRepo = require('../../src/repositories/rankDefinition.repository');
 const User = require('../../src/models/User');
 const { getDashboard } = require('../../src/services/dashboard.service');
@@ -30,6 +31,20 @@ beforeEach(async () => {
 
 const send = (eventType, payload, eventId = String(new mongoose.Types.ObjectId())) =>
   handleEvent({ eventId, eventType, payload: { userId, ...payload } });
+
+test('rank progress excludes optional zero-threshold requirements', async () => {
+  await Rank.create({
+    code: 'HIKER', name: 'Hiker', level: 2, minXp: 505,
+    minCompletedJourneys: 1, minVisitedProvinces: 1, minBadgeCount: 1,
+  });
+  const initial = await getMyRankProgress(userId);
+  expect(initial.overallProgressPercent).toBe(0);
+  expect(Object.values(initial.requirements).filter((r) => r.required > 0)).toHaveLength(4);
+
+  await send('PROVINCE_FIRST_VISITED', { provinceId: 'first-province' });
+  const afterVisit = await getMyRankProgress(userId);
+  expect(afterVisit.overallProgressPercent).toBe(30);
+});
 
 test.each([
   ['CHECKIN_VERIFIED', { checkinId: 'check', milestoneType: 'SUMMIT' }, 50, 'verifiedCheckinCount'],

@@ -34,12 +34,11 @@ const formatRankRequirements = (rank) => ({
  * Mỗi requirement có trọng số bằng nhau.
  */
 const calcOverallProgress = (requirements) => {
-  const entries = Object.values(requirements);
+  // A zero threshold is optional and should not inflate visible progress.
+  const entries = Object.values(requirements).filter((r) => r.required > 0);
   if (entries.length === 0) {return 100;}
-  // Với những requirement có giá trị required = 0, luôn coi là completed.
   // Tính phần trăm dựa trên tỉ lệ từng chỉ số (capped tại 100%).
   const totalPercent = entries.reduce((sum, r) => {
-    if (r.required === 0) {return sum + 100;}
     const pct = Math.min((r.current / r.required) * 100, 100);
     return sum + pct;
   }, 0);
