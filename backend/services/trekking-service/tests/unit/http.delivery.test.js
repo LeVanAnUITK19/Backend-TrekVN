@@ -3,6 +3,8 @@ const Outbox = require('../../src/models/EventOutbox');
 jest.mock('../../src/models/EventOutbox');
 const { processBatch } = require('../../src/events/publishers/outbox.worker');
 const originalFetch = global.fetch;
+const originalPort = process.env.PORT;
+const originalTrekkingUrl = process.env.TREKKING_SERVICE_URL;
 beforeEach(() => {
   process.env.GAMIFICATION_HTTP_ENABLED = 'true';
   process.env.TREKVIET_INTERNAL_TOKEN = 'test-service-token';
@@ -10,8 +12,19 @@ beforeEach(() => {
 afterEach(() => {
   global.fetch = originalFetch; jest.resetAllMocks();
   delete process.env.GAMIFICATION_HTTP_ENABLED; delete process.env.TREKVIET_INTERNAL_TOKEN;
+  if (originalPort === undefined) { delete process.env.PORT; } else { process.env.PORT = originalPort; }
+  if (originalTrekkingUrl === undefined) { delete process.env.TREKKING_SERVICE_URL; }
+  else { process.env.TREKKING_SERVICE_URL = originalTrekkingUrl; }
 });
 const ok = () => ({ ok: true, json: async () => ({ success: true }) });
+
+test('delivers Trekking events to the port this service actually listens on', async () => {
+  delete process.env.TREKKING_SERVICE_URL;
+  process.env.PORT = '10000';
+  global.fetch = jest.fn().mockResolvedValue(ok());
+  await deliver({ eventId: 'journey-1', eventType: 'TREKKING_JOURNEY_COMPLETED', payload: { userId: 'user' } });
+  expect(global.fetch.mock.calls[1][0]).toBe('http://127.0.0.1:10000/internal/v1/events');
+});
 test('partial delivery throws; retry reuses the same receipt at both consumers', async () => {
   global.fetch = jest.fn().mockResolvedValueOnce(ok()).mockResolvedValueOnce({ ok: false, status: 503 })
     .mockResolvedValue(ok());

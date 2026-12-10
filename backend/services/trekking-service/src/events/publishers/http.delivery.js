@@ -6,7 +6,10 @@ const deliver = async (event) => {
   if (!token) {throw new Error('Internal service token is required for event delivery');}
   const targets = [];
   if (AUTH_EVENTS.has(event.eventType)) {targets.push(`${process.env.AUTH_SERVICE_URL || 'http://localhost:3001'}/internal/v1/gamification/events`);}
-  if (TREKKING_EVENTS.has(event.eventType)) {targets.push(`${process.env.TREKKING_SERVICE_URL || 'http://localhost:3003'}/internal/v1/events`);}
+  if (TREKKING_EVENTS.has(event.eventType)) {
+    const selfUrl = process.env.TREKKING_SERVICE_URL || `http://127.0.0.1:${process.env.PORT || 3003}`;
+    targets.push(`${selfUrl}/internal/v1/events`);
+  }
   for (const url of targets) {
     const response = await fetch(url, {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Service-Token': token },

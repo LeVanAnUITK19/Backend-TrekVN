@@ -26,55 +26,92 @@ const CONSUMER_NAME_BADGE = 'trekking.badge';
 
 let _connection = null;
 let _channel = null;
+let _connecting = false;
+let _retryTimer = null;
+let _stopping = true;
+
+const _scheduleReconnect = () => {
+  if (_stopping || _retryTimer) { return; }
+  _retryTimer = setTimeout(() => {
+    _retryTimer = null;
+    void _connect();
+  }, 10000);
+};
 
 const _connect = async () => {
-  if (_connection) { return; }
+  if (_stopping || _connection || _connecting) { return; }
+  _connecting = true;
+  let connection;
   try {
-    _connection = await amqplib.connect(RABBITMQ_URL);
-    _channel = await _connection.createChannel();
-    await _channel.assertExchange(EXCHANGE, 'topic', { durable: true });
-    await _channel.assertQueue(QUEUE_TREKKING, { durable: true });
+    connection = await amqplib.connect(RABBITMQ_URL);
+    if (_stopping) { await connection.close(); return; }
+    const channel = await connection.createChannel();
+    _connection = connection;
+    _channel = channel;
+
+    const onDisconnect = () => {
+      if (_connection !== connection) { return; }
+      _connection = null;
+      _channel = null;
+      _scheduleReconnect();
+    };
+    connection.on('error', (err) => {
+      logger.error(`[TrekkingConsumer] Connection error: ${err.message}`);
+      onDisconnect();
+      void connection.close().catch(() => {});
+    });
+    connection.on('close', () => {
+      if (!_stopping) { logger.warn('[TrekkingConsumer] Connection closed — reconnecting'); }
+      onDisconnect();
+    });
+    channel.on('error', (err) => {
+      logger.error(`[TrekkingConsumer] Channel error: ${err.message}`);
+      onDisconnect();
+      void connection.close().catch(() => {});
+    });
+    channel.on('close', () => {
+      onDisconnect();
+      if (!_stopping) { void connection.close().catch(() => {}); }
+    });
+
+    await channel.assertExchange(EXCHANGE, 'topic', { durable: true });
+    await channel.assertQueue(QUEUE_TREKKING, { durable: true });
 
     // Bind to relevant routing keys
-    await _channel.bindQueue(QUEUE_TREKKING, EXCHANGE, 'checkin.verified');
-    await _channel.bindQueue(QUEUE_TREKKING, EXCHANGE, 'province.first.visited');
-    await _channel.bindQueue(QUEUE_TREKKING, EXCHANGE, 'place.first.visited');
-    await _channel.bindQueue(QUEUE_TREKKING, EXCHANGE, 'trekking.journey.completed');
-    await _channel.bindQueue(QUEUE_TREKKING, EXCHANGE, 'trekking.contribution.approved');
+    await channel.bindQueue(QUEUE_TREKKING, EXCHANGE, 'checkin.verified');
+    await channel.bindQueue(QUEUE_TREKKING, EXCHANGE, 'province.first.visited');
+    await channel.bindQueue(QUEUE_TREKKING, EXCHANGE, 'place.first.visited');
+    await channel.bindQueue(QUEUE_TREKKING, EXCHANGE, 'trekking.journey.completed');
+    await channel.bindQueue(QUEUE_TREKKING, EXCHANGE, 'trekking.contribution.approved');
 
-    _channel.prefetch(10);
+    channel.prefetch(10);
 
-    _channel.consume(QUEUE_TREKKING, async (msg) => {
+    await channel.consume(QUEUE_TREKKING, async (msg) => {
       if (!msg) { return; }
       try {
         const event = JSON.parse(msg.content.toString());
         await _handleEvent(event);
-        _channel.ack(msg);
+        channel.ack(msg);
       } catch (err) {
         logger.error(`[TrekkingConsumer] Failed to process message: ${err.message}`);
         // nack with requeue=false → goes to dead-letter if configured
-        _channel.nack(msg, false, false);
+        try { channel.nack(msg, false, false); }
+        catch (nackErr) { logger.warn(`[TrekkingConsumer] Could not reject message: ${nackErr.message}`); }
       }
     });
 
     logger.info(`[TrekkingConsumer] Consuming queue: ${QUEUE_TREKKING}`);
 
-    _connection.on('error', (err) => {
-      logger.error(`[TrekkingConsumer] Connection error: ${err.message}`);
-      _connection = null;
-      _channel = null;
-    });
-    _connection.on('close', () => {
-      logger.warn('[TrekkingConsumer] Connection closed — will retry on next start');
-      _connection = null;
-      _channel = null;
-    });
   } catch (err) {
     logger.error(`[TrekkingConsumer] Failed to connect: ${err.message}`);
-    _connection = null;
-    _channel = null;
-    // Retry after 10s
-    setTimeout(_connect, 10000);
+    if (_connection === connection) {
+      _connection = null;
+      _channel = null;
+    }
+    if (connection) { await connection.close().catch(() => {}); }
+    _scheduleReconnect();
+  } finally {
+    _connecting = false;
   }
 };
 
@@ -154,13 +191,20 @@ const start = async () => {
     logger.info('[TrekkingConsumer] RabbitMQ disabled — consumer not started');
     return;
   }
+  _stopping = false;
   await _connect();
 };
 
 const close = async () => {
+  _stopping = true;
+  if (_retryTimer) { clearTimeout(_retryTimer); _retryTimer = null; }
+  const channel = _channel;
+  const connection = _connection;
+  _channel = null;
+  _connection = null;
   try {
-    if (_channel) { await _channel.close(); }
-    if (_connection) { await _connection.close(); }
+    if (channel) { await channel.close(); }
+    if (connection) { await connection.close(); }
     logger.info('[TrekkingConsumer] Connection closed');
   } catch (err) {
     logger.warn(`[TrekkingConsumer] Error during close: ${err.message}`);
