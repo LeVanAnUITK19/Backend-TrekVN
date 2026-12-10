@@ -37,6 +37,8 @@
     "winston": "^3.11.0"
   },
   "devDependencies": {
+    "@emnapi/core": "^1.11.3",
+    "@emnapi/runtime": "^1.11.3",
     "eslint": "^8.51.0",
     "jest": "^30.5.2",
     "mongodb-memory-server": "^9.1.6",
