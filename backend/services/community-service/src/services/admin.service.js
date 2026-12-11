@@ -49,6 +49,29 @@ async function commentsDto(items) {
 }
 
 function createAdminService(events) {
+  async function userSummary(userId) {
+    const [postCount, commentCount, reactionsMade, commentReactionsMade, received, commentLikes, latestPosts, latestComments] = await Promise.all([
+      Post.countDocuments({ authorId: userId, deleted: false }),
+      Comment.countDocuments({ authorId: userId, deleted: false }),
+      Reaction.countDocuments({ userId }),
+      CommentReaction.countDocuments({ userId }),
+      Post.aggregate([{ $match: { authorId: userId, deleted: false } },
+        { $group: { _id: null, reactionsReceived: { $sum: '$reactionCount' }, commentsReceived: { $sum: '$commentCount' } } }]),
+      Comment.aggregate([{ $match: { authorId: userId, deleted: false } },
+        { $group: { _id: null, reactionsReceived: { $sum: '$likeCount' } } }]),
+      Post.find({ authorId: userId, deleted: false }).sort({ createdAt: -1 }).limit(5)
+        .select('content createdAt reactionCount commentCount').lean(),
+      Comment.find({ authorId: userId, deleted: false }).sort({ createdAt: -1 }).limit(5)
+        .select('content createdAt postId').lean(),
+    ]);
+    return { postCount, commentCount, reactionsMade: reactionsMade + commentReactionsMade,
+      reactionsReceived: (received[0]?.reactionsReceived || 0) + (commentLikes[0]?.reactionsReceived || 0),
+      commentsReceived: received[0]?.commentsReceived || 0,
+      recentPosts: latestPosts.map((p) => ({ id: String(p._id), content: p.content, createdAt: p.createdAt,
+        reactionCount: p.reactionCount, commentCount: p.commentCount })),
+      recentComments: latestComments.map((c) => ({ id: String(c._id), postId: String(c.postId), content: c.content,
+        createdAt: c.createdAt })) };
+  }
   async function moderate(userId, entityType, entityId, action, reason) {
     const model = entityType === 'POST' ? Post : Comment;
     const existing = await model.findById(entityId).lean();
@@ -96,6 +119,7 @@ function createAdminService(events) {
     return entityType === 'POST' ? (await postsDto([result], userId))[0] : (await commentsDto([result]))[0];
   }
   return {
+    userSummary,
     async listPosts(userId, query) {
       const result = await repo.paginate(Post, filterFor(query), query, { createdAt: -1, _id: -1 });
       return { ...result, items: await postsDto(result.items, userId) };

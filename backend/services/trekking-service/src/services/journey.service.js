@@ -3,9 +3,10 @@
 const journeyRepo = require('../repositories/journey.repository');
 const placeRepo = require('../repositories/place.repository');
 const routeRepo = require('../repositories/route.repository');
-const { Errors, ConflictError } = require('../utils/errors');
+const { Errors, ConflictError, BadRequestError } = require('../utils/errors');
 const { JOURNEY_STATUS, canTransition } = require('../constants/journey');
 const { checkIdempotency, completeIdempotency, failIdempotency } = require('../utils/idempotency');
+const { contributors } = require('./adminContribution.service');
 
 /**
  * Kiểm tra transition hợp lệ, throw BusinessError nếu không.
@@ -213,17 +214,31 @@ module.exports = {
 const adminGetJourneys = async (query) => {
   const page = Math.max(1, parseInt(query.page) || 1);
   const limit = Math.min(parseInt(query.limit) || 20, 100);
+  for (const value of [query.createdFrom, query.createdTo]) {
+    if (value && (!/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(`${value}T00:00:00+07:00`)))) {
+      throw new BadRequestError('Ngày tạo phải có định dạng YYYY-MM-DD');
+    }
+  }
+  if (query.createdFrom && query.createdTo && query.createdFrom > query.createdTo) {
+    throw new BadRequestError('Ngày bắt đầu phải trước ngày kết thúc');
+  }
 
   const result = await journeyRepo.adminFindAll({
     search: query.search,
     userId: query.userId,
     status: query.status,
+    createdFrom: query.createdFrom,
+    createdTo: query.createdTo,
+    sortOrder: query.sortOrder,
     page,
     limit,
   });
+  const users = await contributors(result.data.map((journey) => journey.userId));
 
   return {
-    data: result.data.map(formatAdminJourney),
+    data: result.data.map((journey) => ({ ...formatAdminJourney(journey),
+      userName: users.get(journey.userId)?.name ?? null,
+      userEmail: users.get(journey.userId)?.email ?? null })),
     total: result.total,
     page: result.page,
     limit: result.limit,
@@ -234,7 +249,9 @@ const adminGetJourneys = async (query) => {
 const adminGetJourneyById = async (journeyId) => {
   const journey = await journeyRepo.adminFindById(journeyId);
   if (!journey) { throw Errors.journeyNotFound(journeyId); }
-  return formatAdminJourney(journey);
+  const users = await contributors([journey.userId]);
+  return { ...formatAdminJourney(journey), userName: users.get(journey.userId)?.name ?? null,
+    userEmail: users.get(journey.userId)?.email ?? null };
 };
 
 /**
@@ -245,7 +262,6 @@ const formatAdminJourney = (journey) => {
   return {
     id: j.journeyId || j._id,
     userId: j.userId,
-    userName: j.userId?.displayName ?? null,   // populated nếu có
     trekkingPlaceId: j.trekkingPlaceId?.trekkingPlaceId ?? j.trekkingPlaceId?.id ?? j.trekkingPlaceId?._id ?? j.trekkingPlaceId,
     placeName: j.trekkingPlaceId?.name ?? null,
     trekkingRouteId: j.trekkingRouteId?.trekkingRouteId ?? j.trekkingRouteId?.id ?? j.trekkingRouteId?._id ?? j.trekkingRouteId,

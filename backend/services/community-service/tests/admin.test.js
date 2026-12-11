@@ -53,6 +53,21 @@ test('lists real records with privacy/type/status/literal search and pagination,
   expect((await auth(request(app).get(`${base}/posts?authorId[$ne]=x`))).status).toBe(400);
 });
 
+test('summarizes a user’s posts, comments and interactions across all pages', async () => {
+  const post = await makePost();
+  await makePost({ authorId: other });
+  await service.createComment(author, post._id, { content: 'Một bình luận' });
+  await service.setPostLike(other, post._id, true);
+  await service.setPostLike(author, post._id, true);
+  const response = await auth(request(app).get(`${base}/users/${author}/summary`));
+  expect(response.status).toBe(200);
+  expect(response.body.data).toMatchObject({ postCount: 1, commentCount: 1,
+    reactionsMade: 1, reactionsReceived: 2, commentsReceived: 1 });
+  expect(response.body.data.recentPosts).toHaveLength(1);
+  expect(response.body.data.recentComments).toHaveLength(1);
+  expect((await request(app).get(`${base}/users/${author}/summary`)).status).toBe(401);
+});
+
 test('hidden post vanishes from app, blocks child writes and restores original privacy', async () => {
   const post = await makePost({ visibility: 'PRIVATE' });
   const hide = await auth(request(app).patch(`${base}/posts/${post._id}/hide`)).send({ reason: 'Nội dung cần kiểm tra' });

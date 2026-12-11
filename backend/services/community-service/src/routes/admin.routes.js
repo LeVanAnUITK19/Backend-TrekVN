@@ -10,6 +10,7 @@ function createAdminRoutes(service) {
     try { res.json({ success: true, data: await fn(req) }); } catch (err) { next(err); }
   };
   router.use(authenticate, requireAdmin);
+  router.get('/users/:userId/summary', validateIds, wrap((r) => service.userSummary(r.params.userId)));
   router.param('postId', (req, res, next) => validateIds(req, res, next));
   router.param('commentId', (req, res, next) => validateIds(req, res, next));
   router.get('/posts', validate(schemas.posts, 'query'), wrap((r) => service.listPosts(r.user.userId, r.query)));

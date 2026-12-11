@@ -14,6 +14,7 @@ const userRankProfileRepo = require('../repositories/userRankProfile.repository'
 const xpTransactionRepo = require('../repositories/xpTransaction.repository');
 const rankDefinitionRepo = require('../repositories/rankDefinition.repository');
 const auditLogRepo = require('../repositories/auditLog.repository');
+const UserLoginEvent = require('../models/UserLoginEvent');
 const { NotFoundError, BadRequestError, ForbiddenError } = require('../utils/errors');
 
 // ─── Helper ───────────────────────────────────────────────────────────────────
@@ -186,6 +187,21 @@ const getUserById = async (userId) => {
 
   const profile = await userRankProfileRepo.findByUserId(userId);
   return formatAdminUser(user, profile);
+};
+
+const getUserLoginHistory = async (userId, query = {}) => {
+  const user = await userRepository.findById(userId);
+  if (!user) {throw new NotFoundError('Không tìm thấy người dùng');}
+  const page = Math.max(1, parseInt(query.page) || 1);
+  const limit = Math.min(50, Math.max(1, parseInt(query.limit) || 10));
+  const [items, total] = await Promise.all([
+    UserLoginEvent.find({ userId: user._id }).sort({ loggedAt: -1, _id: -1 })
+      .skip((page - 1) * limit).limit(limit).lean(),
+    UserLoginEvent.countDocuments({ userId: user._id }),
+  ]);
+  return { data: items.map((item) => ({ id: String(item._id), method: item.method, loggedAt: item.loggedAt,
+    ipAddress: item.ipAddress, userAgent: item.userAgent })),
+    total, page, limit, totalPages: Math.ceil(total / limit) };
 };
 
 // ─── 3. Cập nhật User ──────────────────────────────────────────────────────────
@@ -610,6 +626,7 @@ module.exports = {
   listUsers,
   adminCreateUser,
   getUserById,
+  getUserLoginHistory,
   updateUser,
   blockUser,
   unblockUser,

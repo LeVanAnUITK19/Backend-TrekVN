@@ -64,7 +64,7 @@ const sanitizeUser = (user) => (user.toJSON ? user.toJSON() : user);
  *
  * @param {string} idToken - Google ID Token từ Flutter
  */
-const googleSignIn = async (idToken) => {
+const googleSignIn = async (idToken, context = {}) => {
   if (!idToken) {
     throw new BadRequestError('idToken là bắt buộc');
   }
@@ -135,6 +135,7 @@ const googleSignIn = async (idToken) => {
     const freshUser = await userRepository.updateById(user._id, { lastLoginAt: new Date() });
     const accessToken = generateAccessToken(freshUser);
     const refreshToken = await issueRefreshToken(freshUser._id);
+    await require('./userLoginEvent.service').recordLogin(freshUser._id, 'GOOGLE', context);
     return { accessToken, refreshToken, user: sanitizeUser(freshUser) };
   }
 
@@ -193,6 +194,7 @@ const googleSignIn = async (idToken) => {
   const freshUser = await userRepository.updateById(user._id, { lastLoginAt: new Date() });
   const accessToken = generateAccessToken(freshUser);
   const refreshToken = await issueRefreshToken(freshUser._id);
+  await require('./userLoginEvent.service').recordLogin(freshUser._id, 'GOOGLE', context);
 
   return { accessToken, refreshToken, user: sanitizeUser(freshUser) };
 };

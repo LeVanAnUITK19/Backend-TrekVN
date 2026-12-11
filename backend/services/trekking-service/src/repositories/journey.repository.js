@@ -70,10 +70,15 @@ const getUserStatistics = async (userId) => {
 /**
  * Admin: list tất cả journeys với filter.
  */
-const adminFindAll = async ({ search, userId, status, page = 1, limit = 20 } = {}) => {
+const adminFindAll = async ({ search, userId, status, createdFrom, createdTo, sortOrder = 'desc', page = 1, limit = 20 } = {}) => {
   const filter = {};
   if (userId) {filter.userId = userId;}
   if (status) {filter.status = status;}
+  if (createdFrom || createdTo) {
+    filter.createdAt = {};
+    if (createdFrom) {filter.createdAt.$gte = new Date(`${createdFrom}T00:00:00+07:00`);}
+    if (createdTo) {filter.createdAt.$lt = new Date(new Date(`${createdTo}T00:00:00+07:00`).getTime() + 86400000);}
+  }
   if (search) {
     const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const match = { $regex: escaped, $options: 'i' };
@@ -92,7 +97,7 @@ const adminFindAll = async ({ search, userId, status, page = 1, limit = 20 } = {
     Journey.find(filter)
       .populate('trekkingPlaceId', 'name provinceId')
       .populate('trekkingRouteId', 'name')
-      .sort({ createdAt: -1 })
+      .sort({ createdAt: sortOrder === 'asc' ? 1 : -1, _id: sortOrder === 'asc' ? 1 : -1 })
       .skip(skip)
       .limit(limit),
     Journey.countDocuments(filter),

@@ -20,7 +20,7 @@ const getAdminInfo = (req) => ({
 const adminLogin = async (req, res, next) => {
   try {
     const { email, password } = req.body;
-    const result = await authService.login({ email, password });
+    const result = await authService.login({ email, password }, { ipAddress: req.ip, userAgent: req.get('user-agent') });
 
     const user = result.user;
 
@@ -192,6 +192,12 @@ const getUserById = async (req, res, next) => {
   } catch (err) { next(err); }
 };
 
+const getUserLoginHistory = async (req, res, next) => {
+  try {
+    res.json({ success: true, data: await adminService.getUserLoginHistory(req.params.id, req.query) });
+  } catch (err) { next(err); }
+};
+
 const updateUser = async (req, res, next) => {
   try {
     const adminInfo = getAdminInfo(req);
@@ -286,7 +292,7 @@ module.exports = {
   // Dashboard
   getDashboard,
   // Users
-  listUsers, createUser, getUserById, updateUser, blockUser, unblockUser,
+  listUsers, createUser, getUserById, getUserLoginHistory, updateUser, blockUser, unblockUser,
   // Gamification
   getUserRankProfile, getUserXpTransactions, adjustUserXp, getUserRankHistory,
   // Ranks

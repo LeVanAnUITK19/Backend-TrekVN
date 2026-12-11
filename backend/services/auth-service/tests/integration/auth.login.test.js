@@ -6,6 +6,8 @@ const request = require('supertest');
 const db = require('../setup/db');
 const createApp = require('../../src/app');
 const { createActiveUser, createPendingUser } = require('../helpers/factory');
+const UserLoginEvent = require('../../src/models/UserLoginEvent');
+const { getUserLoginHistory } = require('../../src/services/admin.service');
 
 jest.mock('../../src/config/mailer', () => ({
   sendMail: jest.fn().mockResolvedValue({ messageId: 'test-msg-id' }),
@@ -63,6 +65,10 @@ describe('POST /api/v1/auth/login — happy path', () => {
     expect(res.body.data.refreshToken).toBeDefined();
     expect(res.body.data.user.email).toBe('login@example.com');
     expect(res.body.data.user.passwordHash).toBeUndefined();
+    const history = await getUserLoginHistory(res.body.data.user.userId);
+    expect(history.total).toBe(1);
+    expect(history.data[0]).toMatchObject({ method: 'PASSWORD', ipAddress: expect.any(String) });
+    expect(await UserLoginEvent.countDocuments({})).toBe(1);
   });
 });
 
@@ -72,6 +78,7 @@ describe('POST /api/v1/auth/login — error paths', () => {
       .post('/api/v1/auth/login')
       .send({ email: 'noexist@example.com', password: 'Pass@123' });
     expect(res.status).toBe(401);
+    expect(await UserLoginEvent.countDocuments({})).toBe(0);
     expect(res.body.message).toMatch(/email hoặc mật khẩu/i);
   });
 

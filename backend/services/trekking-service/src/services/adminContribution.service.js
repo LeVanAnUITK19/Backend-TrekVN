@@ -67,4 +67,4 @@ const detail = async (result) => {
   const users = await contributors([row.userId]);
   return { ...result, ...format(row, result.type, users) };
 };
-module.exports = { list, detail };
+module.exports = { list, detail, contributors };

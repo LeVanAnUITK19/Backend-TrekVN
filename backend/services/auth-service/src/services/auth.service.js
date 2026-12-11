@@ -117,7 +117,7 @@ const resendVerificationOtp = async ({ email }) => {
 
 // ─── Login ────────────────────────────────────────────────────────────────────
 
-const login = async ({ email, password }) => {
+const login = async ({ email, password }, context = {}) => {
   const user = await userRepository.findByEmail(email);
   if (!user) {
     throw new UnauthorizedError('Email hoặc mật khẩu không đúng');
@@ -147,6 +147,8 @@ const login = async ({ email, password }) => {
 
   const accessToken = generateAccessToken(user);
   const refreshToken = await issueRefreshToken(user._id);
+
+  await require('./userLoginEvent.service').recordLogin(user._id, 'PASSWORD', context);
 
   return { accessToken, refreshToken, user: sanitizeUser(user) };
 };

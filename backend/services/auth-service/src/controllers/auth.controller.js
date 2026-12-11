@@ -25,7 +25,7 @@ const resendVerificationOtp = async (req, res, next) => {
 
 const login = async (req, res, next) => {
   try {
-    const result = await authService.login(req.body);
+    const result = await authService.login(req.body, { ipAddress: req.ip, userAgent: req.get('user-agent') });
     res.json({ success: true, data: result });
   } catch (err) { next(err); }
 };
@@ -121,7 +121,7 @@ const googleSignIn = async (req, res, next) => {
   try {
     const { idToken } = req.body;
     const { googleSignIn: doGoogleSignIn } = require('../services/googleAuth.service');
-    const result = await doGoogleSignIn(idToken);
+    const result = await doGoogleSignIn(idToken, { ipAddress: req.ip, userAgent: req.get('user-agent') });
     res.json({ success: true, data: result });
   } catch (err) { next(err); }
 };

@@ -90,6 +90,7 @@ router.get('/admin/statistics', authenticateEither, requireAdminOrService, admin
 // ─── Users (READ-ONLY) ────────────────────────────────────────────────────────
 router.get('/admin/users', authenticateEither, requireAdminOrService, adminCtrl.listUsers);
 router.get('/admin/users/:id', authenticateEither, requireAdminOrService, adminCtrl.getUserById);
+router.get('/admin/users/:id/login-history', authenticateEither, requireAdminOrService, adminCtrl.getUserLoginHistory);
 router.get('/admin/users/:id/rank-profile', authenticateEither, requireAdminOrService, adminCtrl.getUserRankProfile);
 router.get('/admin/users/:id/xp-transactions', authenticateEither, requireAdminOrService, adminCtrl.getUserXpTransactions);
 router.get('/admin/users/:id/rank-history', authenticateEither, requireAdminOrService, adminCtrl.getUserRankHistory);

@@ -7,6 +7,7 @@ const request = require('supertest');
 const db = require('../setup/db');
 const createApp = require('../../src/app');
 const User = require('../../src/models/User');
+const UserLoginEvent = require('../../src/models/UserLoginEvent');
 const RankDefinition = require('../../src/models/RankDefinition');
 const { createActiveUser, createPendingUser } = require('../helpers/factory');
 
@@ -101,6 +102,7 @@ describe('POST /api/v1/auth/google — new user (CASE 1)', () => {
     expect(res.body.data.refreshToken).toBeDefined();
     expect(res.body.data.user.email).toBe('google@example.com');
     expect(res.body.data.user.status).toBe('ACTIVE');
+    expect(await UserLoginEvent.countDocuments({ method: 'GOOGLE' })).toBe(1);
 
     // User should exist in DB
     const dbUser = await User.findOne({ email: 'google@example.com' });
